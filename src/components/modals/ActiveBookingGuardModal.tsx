@@ -45,8 +45,25 @@ export const ActiveBookingGuardModal: React.FC<ActiveBookingGuardModalProps> = (
 
   if (!isOpen || !activeBooking) return null;
 
-  const matchedProvider = providers.find(p => p.id === activeBooking.providerId || p.name === activeBooking.providerName);
-  const providerDisplayName = activeBooking.providerName || (matchedProvider ? matchedProvider.name : 'Verified Paramedic');
+  const preAcceptanceStatuses = [
+    'requested',
+    'searching',
+    'assigning',
+    'awaiting_provider_approval',
+    'reassigning',
+    'provider_cancelled',
+    'pending',
+    'no_provider_available'
+  ];
+  const statusKey = (activeBooking.status || '').toLowerCase();
+  const isPreAcceptance = preAcceptanceStatuses.includes(statusKey);
+
+  const matchedProvider = !isPreAcceptance
+    ? providers.find(p => p.id === activeBooking.providerId || p.name === activeBooking.providerName)
+    : undefined;
+  const providerDisplayName = isPreAcceptance
+    ? 'a Care Specialist (confirming...)'
+    : (activeBooking.providerName || (matchedProvider ? matchedProvider.name : 'Assigned Care Specialist'));
 
   const handleViewOngoing = () => {
     onClose();
@@ -54,29 +71,36 @@ export const ActiveBookingGuardModal: React.FC<ActiveBookingGuardModalProps> = (
   };
 
   const handleConfirmCancel = async () => {
+    if (isCancelling) return;
     setIsCancelling(true);
     try {
       await cancelBooking(activeBooking.id, 'User requested cancellation to book a new appointment');
       setShowCancelConfirm(false);
       onClose();
     } catch (err: any) {
-      showToast('Cancellation Failed', err.message || 'Could not cancel booking.', 'error');
+      setShowCancelConfirm(false);
+      onClose();
+      showToast('Cannot Cancel Visit', err.message || 'Could not cancel booking.', 'error');
     } finally {
       setIsCancelling(false);
     }
   };
 
   const statusBadges: Record<string, { label: string; bg: string; text: string }> = {
+    requested: { label: 'Confirming Provider...', bg: 'bg-amber-100', text: 'text-amber-800' },
+    no_provider_available: { label: 'No Provider Available', bg: 'bg-rose-100', text: 'text-rose-800' },
     pending: { label: 'Pending Dispatch', bg: 'bg-amber-100', text: 'text-amber-800' },
     confirmed: { label: 'Confirmed', bg: 'bg-emerald-100', text: 'text-emerald-800' },
     scheduled: { label: 'Scheduled', bg: 'bg-teal-100', text: 'text-teal-800' },
-    assigned: { label: 'Paramedic Assigned', bg: 'bg-teal-100', text: 'text-teal-800' },
+    accepted: { label: 'Accepted', bg: 'bg-teal-100', text: 'text-teal-800' },
+    assigned: { label: 'Specialist Assigned', bg: 'bg-teal-100', text: 'text-teal-800' },
+    enroute: { label: 'En Route 🚗', bg: 'bg-indigo-100', text: 'text-indigo-800' },
     en_route: { label: 'En Route 🚗', bg: 'bg-indigo-100', text: 'text-indigo-800' },
+    on_the_way: { label: 'En Route 🚗', bg: 'bg-indigo-100', text: 'text-indigo-800' },
     arrived: { label: 'Arrived at Doorstep 🏠', bg: 'bg-blue-100', text: 'text-blue-800' },
     in_progress: { label: 'In Progress 🩺', bg: 'bg-purple-100', text: 'text-purple-800' },
   };
 
-  const statusKey = (activeBooking.status || '').toLowerCase();
   const statusInfo = statusBadges[statusKey] || { 
     label: (activeBooking.status || 'ACTIVE').toUpperCase(), 
     bg: 'bg-teal-100', 
@@ -185,10 +209,12 @@ export const ActiveBookingGuardModal: React.FC<ActiveBookingGuardModalProps> = (
                   <span className="truncate">{activeBooking.patientAddress}</span>
                 </div>
 
-                <div className="flex items-center gap-1.5 text-xs text-teal-800 font-semibold pt-0.5">
-                  <UserCheck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-                  <span>Clinician: {providerDisplayName}</span>
-                </div>
+                {!isPreAcceptance && (
+                  <div className="flex items-center gap-1.5 text-xs text-teal-800 font-semibold pt-0.5">
+                    <UserCheck className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                    <span>Clinician: {providerDisplayName}</span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -209,8 +235,9 @@ export const ActiveBookingGuardModal: React.FC<ActiveBookingGuardModalProps> = (
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={isCancelling}
                   onClick={() => setShowCancelConfirm(false)}
-                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 cursor-pointer"
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
                 >
                   Keep Appointment
                 </button>
@@ -218,7 +245,7 @@ export const ActiveBookingGuardModal: React.FC<ActiveBookingGuardModalProps> = (
                   type="button"
                   disabled={isCancelling}
                   onClick={handleConfirmCancel}
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 cursor-pointer shadow-xs"
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-60 cursor-pointer shadow-xs"
                 >
                   {isCancelling ? 'Cancelling...' : 'Yes, Cancel Visit'}
                 </button>

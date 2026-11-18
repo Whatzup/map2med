@@ -25,7 +25,8 @@ import {
   Clock,
   CheckCircle2,
   AlertCircle,
-  Zap
+  Zap,
+  Loader2
 } from 'lucide-react';
 import { useCareX } from '../../context/CareXContext';
 import { HeaderBar } from './HeaderBar';
@@ -68,10 +69,10 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
     bookings, 
     patientUser, 
     providers, 
-    assignSpecialistToActiveBooking, 
-    acceptActiveBooking,
     verifyOtpAndStartService, 
-    cancelBooking, 
+    cancelBooking,
+    retryBookingDispatch,
+    setFlowCurrentScreen,
     showToast 
   } = useCareX();
 
@@ -87,55 +88,63 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
   const [otpInput, setOtpInput] = useState('');
   const [otpError, setOtpError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
+  const [isRetryingDispatch, setIsRetryingDispatch] = useState(false);
 
   // Cancellation modal state
   const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('Feeling better / No longer needed');
   const [isCancelling, setIsCancelling] = useState(false);
 
-  // Strictly query & assign real database provider (no hardcoded mock fallback strings)
-  const assignedDbProvider = providers.find(p => p.id === activeBooking?.providerId) || 
-    providers.find(p => p.isAvailable) || 
-    providers[0];
+  const preAcceptanceStatuses = [
+    'requested',
+    'searching',
+    'assigning',
+    'awaiting_provider_approval',
+    'reassigning',
+    'provider_cancelled',
+    'pending',
+    'no_provider_available'
+  ];
+  const activeStatusLower = (activeBooking?.status || '').toLowerCase();
+  const isPreAcceptance = Boolean(isVisitActive && activeBooking && preAcceptanceStatuses.includes(activeStatusLower));
+  const isNoProvider = activeStatusLower === 'no_provider_available';
+  const hasAssignedProvider = Boolean(isVisitActive && !isPreAcceptance && activeBooking?.providerId);
 
-  const specialistName = activeBooking?.providerName || assignedDbProvider?.name || 'Verified Care Specialist';
-  const specialistRole = assignedDbProvider?.title || 'Registered Nurse (RN)';
-  const specialistAvatar = assignedDbProvider?.avatar || '/assets/ui/hero_doctor.png';
-  const specialistRating = assignedDbProvider?.rating || 4.9;
-  const specialistExp = assignedDbProvider ? `Experience: ${assignedDbProvider.experienceYears || 5}+ years` : 'Experience: 5+ years';
-  const specialistReviews = assignedDbProvider?.reviewCount || 128;
+  // Strictly resolve provider identity ONLY after acceptance
+  const assignedDbProvider = hasAssignedProvider && activeBooking?.providerId
+    ? providers.find(p => p.id === activeBooking.providerId)
+    : undefined;
+
+  const specialistName = hasAssignedProvider
+    ? (activeBooking?.providerName || assignedDbProvider?.name || 'Assigned Care Specialist')
+    : 'Finding Care Provider...';
+  const specialistRole = hasAssignedProvider
+    ? (activeBooking?.providerTitle || assignedDbProvider?.title || 'Registered Nurse (RN)')
+    : 'Verified Practitioner';
+  const specialistAvatar = hasAssignedProvider
+    ? (activeBooking?.providerAvatar || assignedDbProvider?.avatar || '/assets/ui/hero_doctor.png')
+    : '/assets/ui/hero_doctor.png';
+  const specialistRating = hasAssignedProvider
+    ? (activeBooking?.providerRating || assignedDbProvider?.rating || 4.9)
+    : 4.9;
+  const specialistExpYears = activeBooking?.providerExperienceYears || assignedDbProvider?.experienceYears;
+  const specialistExp = hasAssignedProvider
+    ? (specialistExpYears ? `Experience: ${specialistExpYears}+ years` : 'Registered Practitioner')
+    : '';
+  const specialistReviews = assignedDbProvider?.reviewCount || 98;
+  const specialistSkills = hasAssignedProvider
+    ? ((activeBooking?.providerSkills && activeBooking.providerSkills.length > 0)
+        ? activeBooking.providerSkills
+        : (assignedDbProvider?.badges || []))
+    : [];
+  const specialistQualifications = hasAssignedProvider
+    ? (activeBooking?.providerQualifications || '')
+    : '';
   const bookingRefId = activeBooking?.id ? activeBooking.id.replace(/^booking-/, '') : '';
 
-  const isSearching = isVisitActive && Boolean(
-    activeBooking && 
-    (activeBooking.status === 'assigning' || activeBooking.status === 'searching' || activeBooking.status === 'provider_cancelled' || activeBooking.status === 'reassigning') &&
-    (!activeBooking.providerId || activeBooking.status === 'provider_cancelled')
-  );
-
-  const isAwaitingApproval = isVisitActive && Boolean(
-    activeBooking && (
-      activeBooking.status === 'awaiting_provider_approval' ||
-      activeBooking.approvalStatus === 'pending'
-    )
-  );
-  const expectedOtp = activeBooking?.startServiceOtp || activeBooking?.otpCode || '';
-
-  useEffect(() => {
-    if (activeBooking?.providerId && 
-        activeBooking.status !== 'searching' && 
-        activeBooking.status !== 'provider_cancelled' && 
-        activeBooking.status !== 'reassigning' && 
-        activeBooking.status !== 'assigning') {
-      return;
-    }
-
-    if (isSearching && activeBooking?.id) {
-      const timer = setTimeout(() => {
-        assignSpecialistToActiveBooking();
-      }, 2500);
-      return () => clearTimeout(timer);
-    }
-  }, [isSearching, activeBooking?.id, activeBooking?.providerId, activeBooking?.status, assignSpecialistToActiveBooking]);
+  const isSearching = isPreAcceptance && !isNoProvider;
+  const isAwaitingApproval = false;
+  const expectedOtp = !isPreAcceptance ? (activeBooking?.startServiceOtp || activeBooking?.otpCode || '') : '';
 
   useEffect(() => {
     if (isVisitActive && activeBooking?.currentEtaMinutes) {
@@ -178,14 +187,15 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
   };
 
   const handleConfirmCancellation = async () => {
-    if (!activeBooking?.id) return;
+    if (!activeBooking?.id || isCancelling) return;
     setIsCancelling(true);
     try {
       await cancelBooking(activeBooking.id, cancelReason);
       setIsCancelModalOpen(false);
-      showToast('Visit Cancelled', 'Full refund initiated to your original payment method.', 'info');
+      onTabChange?.('home');
     } catch (err: any) {
-      showToast('Cancellation Failed', err?.message || 'Please try again', 'error');
+      setIsCancelModalOpen(false);
+      showToast('Cannot Cancel Visit', err?.message || 'Unable to cancel this visit.', 'error');
     } finally {
       setIsCancelling(false);
     }
@@ -265,28 +275,28 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
   };
 
   const getStepState = (stepIndex: number) => {
-    const status = activeBooking?.status;
-    if (status === 'awaiting_provider_approval' || status === 'assigning') {
+    const status = (activeBooking?.status || '').toLowerCase();
+    if (preAcceptanceStatuses.includes(status)) {
       if (stepIndex === 0) return 'completed';
       if (stepIndex === 1) return 'current';
       return 'upcoming';
     }
-    if (status === 'confirmed' || status === 'assigned') {
+    if (status === 'accepted' || status === 'confirmed' || status === 'assigned') {
       if (stepIndex <= 1) return 'completed';
       if (stepIndex === 2) return 'current';
       return 'upcoming';
     }
-    if (status === 'en_route' || status === 'on_the_way') {
+    if (status === 'enroute' || status === 'en_route' || status === 'on_the_way') {
       if (stepIndex <= 1) return 'completed';
       if (stepIndex === 2) return 'current';
       return 'upcoming';
     }
-    if (status === 'arrived') {
+    if (status === 'arrived' || status === 'arriving') {
       if (stepIndex <= 2) return 'completed';
       if (stepIndex === 3) return 'current';
       return 'upcoming';
     }
-    if (status === 'in_progress' || status === 'service_started') {
+    if (status === 'in_progress' || status === 'service_started' || status === 'awaiting_completion_confirmation') {
       if (stepIndex <= 3) return 'completed';
       return 'current';
     }
@@ -294,13 +304,13 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
   };
 
   const trackerSteps = [
-    { label: 'Confirmed', state: getStepState(0), icon: <Check className="w-3.5 h-3.5 stroke-[3]" /> },
+    { label: 'Requested', state: getStepState(0), icon: <Check className="w-3.5 h-3.5 stroke-[3]" /> },
     { 
-      label: isAwaitingApproval ? 'Approval' : 'Assigned', 
+      label: isPreAcceptance ? 'Confirming' : 'Accepted', 
       state: getStepState(1), 
-      icon: isAwaitingApproval ? <Clock className="w-3.5 h-3.5 text-amber-300" /> : <Check className="w-3.5 h-3.5 stroke-[3]" /> 
+      icon: isPreAcceptance ? <Clock className="w-3.5 h-3.5 text-amber-300" /> : <Check className="w-3.5 h-3.5 stroke-[3]" /> 
     },
-    { label: 'On the way', state: getStepState(2), icon: <Bike className="w-3.5 h-3.5" /> },
+    { label: 'En route', state: getStepState(2), icon: <Bike className="w-3.5 h-3.5" /> },
     { label: 'Arriving', state: getStepState(3), icon: <Home className="w-3.5 h-3.5" /> },
     { label: 'Service Started', state: getStepState(4), icon: <Stethoscope className="w-3.5 h-3.5" /> },
   ];
@@ -443,12 +453,12 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
                             )}
                           </div>
 
-                          {order.providerName && (
+                          {!preAcceptanceStatuses.includes((order.status || '').toLowerCase()) && order.providerName && (
                             <div className="bg-white rounded-xl p-2.5 border border-slate-200/80 flex items-center justify-between gap-2 text-xs">
                               <div>
                                 <span className="text-[9.5px] font-bold text-slate-400 uppercase block">Assigned Specialist</span>
                                 <p className="font-bold text-slate-900">{order.providerName}</p>
-                                <p className="text-[10px] text-slate-500">Verified Nurse • Rating ⭐ {order.providerRating || 4.8}</p>
+                                <p className="text-[10px] text-slate-500">Verified Practitioner • Rating ⭐ {order.providerRating || 4.8}</p>
                               </div>
                               <button
                                 type="button"
@@ -544,7 +554,55 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
         ) : (
           /* REAL ACTIVE VISIT IN PROGRESS */
           <>
-            {isSearching ? (
+            {isNoProvider ? (
+              <div className="bg-rose-50/90 rounded-2xl p-5 border border-rose-200 shadow-sm text-center space-y-3 animate-in fade-in">
+                <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-700 border border-rose-200 flex items-center justify-center mx-auto">
+                  <AlertCircle className="w-6 h-6" />
+                </div>
+                <div>
+                  <span className="text-[10px] font-mono font-bold text-rose-800 bg-white px-2 py-0.5 rounded border border-rose-200 uppercase">
+                    Booking Ref #{bookingRefId}
+                  </span>
+                  <h3 className="text-sm font-black text-rose-950 mt-2">
+                    No Providers Available Right Now
+                  </h3>
+                  <p className="text-xs text-rose-800 max-w-xs mx-auto mt-1 leading-relaxed">
+                    {activeBooking?.statusMessage || 'All nearby verified specialists are busy or unavailable right now. You can retry dispatch or cancel for an instant 100% refund.'}
+                  </p>
+                </div>
+                <div className="flex items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isRetryingDispatch}
+                    onClick={async () => {
+                      if (!activeBooking?.id) return;
+                      setIsRetryingDispatch(true);
+                      try {
+                        await retryBookingDispatch(activeBooking.id);
+                        setFlowCurrentScreen(3);
+                        onTabChange?.('home');
+                      } finally {
+                        setIsRetryingDispatch(false);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[#084d3e] hover:bg-[#063f33] text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{isRetryingDispatch ? 'Retrying...' : 'Retry Dispatch'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFlowCurrentScreen(3);
+                      onTabChange?.('home');
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-white border border-rose-200 text-rose-800 text-xs font-bold cursor-pointer"
+                  >
+                    Open Dispatch Screen
+                  </button>
+                </div>
+              </div>
+            ) : isPreAcceptance ? (
               <div className="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-sm text-center space-y-3.5 animate-in fade-in">
                 <div className="relative w-16 h-16 mx-auto flex items-center justify-center">
                   <span className="absolute inset-0 rounded-full bg-emerald-100 animate-ping opacity-75"></span>
@@ -558,102 +616,46 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
                     Booking Ref #{bookingRefId}
                   </span>
                   <h3 className="text-sm font-black text-slate-900 mt-2">
-                    {activeBooking?.status === 'provider_cancelled' 
-                      ? 'Re-Assigning Care Specialist...' 
-                      : 'Assigning Care Specialist...'}
+                    Finding and confirming your care provider...
                   </h3>
                   <p className="text-xs text-slate-500 max-w-xs mx-auto mt-1 leading-relaxed">
-                    Searching nearest certified clinical practitioners near your location based on skills &amp; immediate ETA.
+                    {activeBooking?.statusMessage || 'Each nearby certified practitioner has a 20-second window to confirm. Provider details and masked calling will unlock automatically once accepted.'}
                   </p>
                 </div>
 
-                <div className="flex justify-center gap-2 pt-1">
-                  <button
-                    onClick={() => assignSpecialistToActiveBooking()}
-                    className="bg-[#084d3e] hover:bg-[#063f33] active:scale-95 text-white text-xs font-bold px-4 py-2.5 rounded-xl shadow-md transition-all cursor-pointer inline-flex items-center gap-1.5"
-                  >
-                    <span>Connect Available Specialist</span>
-                    <ArrowRight className="w-4 h-4 stroke-[2.5]" />
-                  </button>
-                </div>
-              </div>
-            ) : isAwaitingApproval ? (
-              /* Hero Card: Awaiting Paramedic Approval & Clinical Handshake */
-              <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#063f33] via-[#074b3d] to-[#043329] border border-emerald-500/30 text-white p-4 shadow-md text-left space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="inline-flex items-center gap-1.5 bg-amber-400/20 text-amber-300 border border-amber-400/30 px-2.5 py-0.5 rounded-full text-[10px] font-bold">
-                      <Clock className="w-3 h-3 text-amber-300 animate-spin" style={{ animationDuration: '4s' }} />
-                      <span>Awaiting Paramedic Approval</span>
-                    </div>
-                    <h3 className="text-sm font-black text-white leading-tight">
-                      Specialist Reviewing Booking
-                    </h3>
-                    <p className="text-[10.5px] text-emerald-100/90 leading-relaxed">
-                      {specialistName} ({specialistRole}) is reviewing clinical procedures, consumables readiness, and transit route before heading out.
-                    </p>
-                  </div>
-
-                  <div className="w-11 h-11 rounded-2xl bg-emerald-800/60 border border-emerald-400/30 flex items-center justify-center shrink-0 shadow-xs">
-                    <ShieldCheck className="w-6 h-6 text-emerald-300" />
-                  </div>
-                </div>
-
-                {/* Handshake Verification Checklist */}
-                <div className="bg-black/25 backdrop-blur-xs rounded-xl p-2.5 border border-white/10 space-y-1.5 text-[10px]">
-                  <div className="flex items-center gap-2 text-emerald-200 font-semibold">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span className="truncate">Address: {activeBooking?.patientAddress || deliveryAddress || 'Verified'}</span>
-                  </div>
-                  <div className="flex items-center gap-2 text-emerald-200 font-semibold">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>Sterile Medical Kit &amp; Consumables: Ready</span>
-                  </div>
-                  <div className="flex items-center gap-2 text-amber-200 font-semibold">
-                    <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                    <span>Clinical Acceptance: Pending specialist confirmation</span>
-                  </div>
-                </div>
-
-                {/* Paramedic Approval Handshake Actions */}
-                <div className="pt-1 flex flex-col sm:flex-row gap-2">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const approved = await acceptActiveBooking(activeBooking?.id, assignedDbProvider?.id);
-                      if (approved) {
-                        showToast('Visit Approved by Paramedic', `${specialistName} has accepted your request and is starting transit.`, 'success');
-                      }
-                    }}
-                    className="flex-1 bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-emerald-950 font-black text-xs py-2.5 px-3 rounded-xl shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Check className="w-4 h-4 stroke-[3] text-emerald-950" />
-                    <span>Approve &amp; Start Transit (Paramedic)</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      assignSpecialistToActiveBooking();
-                      showToast('Requesting Alternate Specialist', 'Finding another certified nurse near your location.', 'info');
-                    }}
-                    className="bg-white/10 hover:bg-white/20 border border-white/20 text-white font-bold text-[11px] py-2 px-3 rounded-xl transition-all cursor-pointer flex items-center justify-center gap-1"
-                  >
-                    <span>Request Alternate</span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFlowCurrentScreen(3);
+                    onTabChange?.('home');
+                  }}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3.5 py-2 rounded-xl cursor-pointer transition-all"
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>View Live Dispatch Countdown</span>
+                </button>
               </div>
             ) : (
-              /* Hero Card: "On the way" with 3D scooter rider */
+              /* Hero Card: Accepted / On the way */
               <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#e6f4ea] via-[#e8f5ed] to-[#f0f9f4] border border-emerald-200/80 text-emerald-950 p-4 shadow-sm">
                 <div className="relative z-10 pr-32">
                   <div className="inline-flex items-center gap-1.5 bg-emerald-100/80 px-2.5 py-1 rounded-full border border-emerald-300 text-[11px] font-bold text-emerald-900 mb-1">
                     <Bike className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>On the way</span>
+                    <span>
+                      {activeStatusLower === 'arrived' || activeStatusLower === 'arriving'
+                        ? 'Arrived at Doorstep'
+                        : activeStatusLower === 'enroute' || activeStatusLower === 'en_route' || activeStatusLower === 'on_the_way'
+                          ? 'On the way'
+                          : 'Accepted & Confirmed'}
+                    </span>
                   </div>
 
                   <p className="text-xs text-emerald-900/90 font-bold leading-snug mt-1">
-                    Your care specialist is on the way to you
+                    {activeStatusLower === 'arrived' || activeStatusLower === 'arriving'
+                      ? `${specialistName} has arrived at your doorstep`
+                      : activeStatusLower === 'enroute' || activeStatusLower === 'en_route' || activeStatusLower === 'on_the_way'
+                        ? `${specialistName} is on the way to you`
+                        : `${specialistName} confirmed your visit and is preparing your sterile kit`}
                   </p>
 
                   <div className="mt-3">
@@ -683,7 +685,7 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
             <div className="bg-white rounded-2xl p-3 border border-slate-200/80 shadow-2xs">
               <div className="flex items-center justify-between relative px-1">
                 <div className="absolute top-3 left-6 right-6 h-0.5 bg-slate-200 -z-0"></div>
-                <div className="absolute top-3 left-6 w-1/2 h-0.5 bg-emerald-600 -z-0"></div>
+                <div className={`absolute top-3 left-6 h-0.5 bg-emerald-600 -z-0 transition-all ${isPreAcceptance ? 'w-1/5' : 'w-1/2'}`}></div>
 
                 {trackerSteps.map((step) => (
                   <div key={step.label} className="flex flex-col items-center z-10">
@@ -714,77 +716,95 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
               </div>
             </div>
 
-            {/* Assigned Care Specialist Card (Querying Database Specialist) */}
-            <div className="bg-white rounded-2xl p-3.5 border border-slate-200/90 shadow-2xs space-y-3">
-              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
-                <span className="text-xs font-black text-slate-900">
-                  Assigned Care Specialist
-                </span>
-                <button
-                  onClick={onViewDetails}
-                  className="text-[10.5px] font-bold text-emerald-800 hover:underline flex items-center gap-0.5 cursor-pointer"
-                >
-                  <span>View details</span>
-                  <ChevronRight className="w-3 h-3" />
-                </button>
-              </div>
+            {/* Assigned Care Specialist Card: Strictly hidden until provider accepts */}
+            {!isPreAcceptance && hasAssignedProvider && (
+              <div className="bg-white rounded-2xl p-3.5 border border-slate-200/90 shadow-2xs space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                  <span className="text-xs font-black text-slate-900">
+                    Assigned Care Specialist
+                  </span>
+                  <button
+                    onClick={onViewDetails}
+                    className="text-[10.5px] font-bold text-emerald-800 hover:underline flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <span>View details</span>
+                    <ChevronRight className="w-3 h-3" />
+                  </button>
+                </div>
 
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-3">
-                  <img
-                    src={specialistAvatar}
-                    alt={specialistName}
-                    className="w-12 h-12 rounded-full object-cover border border-slate-200 shadow-2xs shrink-0"
-                  />
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={specialistAvatar}
+                      alt={specialistName}
+                      className="w-12 h-12 rounded-full object-cover border border-slate-200 shadow-2xs shrink-0"
+                    />
 
-                  <div className="min-w-0">
-                    <h4 className="text-xs font-extrabold text-slate-900 leading-tight">
-                      {specialistName}
-                    </h4>
-                    <p className="text-[10px] text-slate-500 font-medium mt-0.5">
-                      {specialistRole}
-                    </p>
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-extrabold text-slate-900 leading-tight truncate">
+                        {specialistName}
+                      </h4>
+                      <p className="text-[10px] text-slate-500 font-medium mt-0.5 truncate">
+                        {specialistRole}
+                      </p>
 
-                    <div className="flex items-center gap-1 mt-0.5 text-[10px]">
-                      <span className="flex items-center gap-0.5 font-bold text-amber-500">
-                        <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                        <span>{specialistRating}</span>
-                      </span>
-                      <span className="text-slate-400">({specialistReviews})</span>
+                      <div className="flex items-center gap-1 mt-0.5 text-[10px]">
+                        <span className="flex items-center gap-0.5 font-bold text-amber-500">
+                          <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                          <span>{specialistRating}</span>
+                        </span>
+                        <span className="text-slate-400">({specialistReviews})</span>
+                        {specialistExp && (
+                          <span className="text-slate-500 ml-1">• {specialistExp}</span>
+                        )}
+                      </div>
+
+                      {specialistQualifications && (
+                        <p className="text-[9.5px] text-slate-500 mt-0.5 line-clamp-1">
+                          {specialistQualifications}
+                        </p>
+                      )}
+                      {specialistSkills.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {specialistSkills.slice(0, 3).map((sk, idx) => (
+                            <span key={idx} className="text-[8.5px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded">
+                              {sk}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
+                  </div>
 
-                    <p className="text-[9.5px] text-slate-500 mt-0.5">
-                      {specialistExp}
-                    </p>
+                  {/* Call & Chat Circular Action Buttons */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={onCallSpecialist}
+                      className="flex flex-col items-center gap-1 group cursor-pointer"
+                    >
+                      <div className="w-9 h-9 rounded-full bg-emerald-50 group-hover:bg-emerald-100 border border-emerald-200 text-emerald-800 flex items-center justify-center transition-all shadow-2xs">
+                        <Phone className="w-4 h-4 text-emerald-700" />
+                      </div>
+                      <span className="text-[9px] font-bold text-slate-600">
+                        {activeBooking?.maskedCallEnabled ? 'Masked Call' : 'Call'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onChatSpecialist}
+                      className="flex flex-col items-center gap-1 group cursor-pointer"
+                    >
+                      <div className="w-9 h-9 rounded-full bg-emerald-50 group-hover:bg-emerald-100 border border-emerald-200 text-emerald-800 flex items-center justify-center transition-all shadow-2xs">
+                        <MessageCircle className="w-4 h-4 text-emerald-700" />
+                      </div>
+                      <span className="text-[9px] font-bold text-slate-600">Chat</span>
+                    </button>
                   </div>
                 </div>
-
-                {/* Call & Chat Circular Action Buttons */}
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={onCallSpecialist}
-                    className="flex flex-col items-center gap-1 group cursor-pointer"
-                  >
-                    <div className="w-9 h-9 rounded-full bg-emerald-50 group-hover:bg-emerald-100 border border-emerald-200 text-emerald-800 flex items-center justify-center transition-all shadow-2xs">
-                      <Phone className="w-4 h-4 text-emerald-700" />
-                    </div>
-                    <span className="text-[9px] font-bold text-slate-600">Call</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={onChatSpecialist}
-                    className="flex flex-col items-center gap-1 group cursor-pointer"
-                  >
-                    <div className="w-9 h-9 rounded-full bg-emerald-50 group-hover:bg-emerald-100 border border-emerald-200 text-emerald-800 flex items-center justify-center transition-all shadow-2xs">
-                      <MessageCircle className="w-4 h-4 text-emerald-700" />
-                    </div>
-                    <span className="text-[9px] font-bold text-slate-600">Chat</span>
-                  </button>
-                </div>
               </div>
-            </div>
+            )}
 
             {/* Services in this booking: Dynamically Lists All Services Booked */}
             <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-2xs space-y-2.5">
@@ -831,8 +851,8 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
               </div>
             </div>
 
-            {/* Doorstep Handshake Security OTP Card */}
-            {isVisitActive && expectedOtp && (
+            {/* Doorstep Handshake Security OTP Card: Strictly unlocked post-acceptance */}
+            {!isPreAcceptance && isVisitActive && expectedOtp && (
               <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-white rounded-2xl p-3 border border-emerald-200/90 shadow-2xs flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <div className="w-9 h-9 rounded-xl bg-emerald-100/80 border border-emerald-300 text-emerald-900 flex items-center justify-center shrink-0">
@@ -854,37 +874,55 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
               </div>
             )}
 
-            {/* Live Location Map */}
-            <div className="bg-white rounded-2xl p-3 border border-slate-200/80 shadow-2xs">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-[11px] font-bold text-slate-900">Live Location</span>
-                <span className="text-[9px] text-slate-400 font-medium">
-                  Updated 2 min ago
-                </span>
+            {/* Live Location Map: Strictly unlocked post-acceptance */}
+            {!isPreAcceptance && hasAssignedProvider && (
+              <div className="bg-white rounded-2xl p-3 border border-slate-200/80 shadow-2xs">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-bold text-slate-900">Live Location</span>
+                  <span className="text-[9px] text-slate-400 font-medium">
+                    Live GPS Sync
+                  </span>
+                </div>
+
+                <LiveLocationMap isMoving={true} />
               </div>
+            )}
 
-              <LiveLocationMap isMoving={true} />
-            </div>
-
-            {/* Reschedule / Manage Link */}
-            <div className="flex items-center justify-between px-1 text-[10.5px]">
+            {/* Reschedule / Cancel Visit Action Row */}
+            <div className="flex items-center justify-between gap-2 px-1 text-[10.5px]">
               <span className="text-slate-500 font-medium">Need to reschedule or cancel?</span>
-              <button
-                onClick={() => setIsCancelModalOpen(true)}
-                className="font-extrabold text-emerald-900 hover:underline flex items-center gap-0.5 cursor-pointer"
-              >
-                <span>Manage Booking &gt;</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isCancelling}
+                  onClick={() => setIsCancelModalOpen(true)}
+                  className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 border border-rose-200 font-extrabold inline-flex items-center gap-1 cursor-pointer transition-all"
+                >
+                  {isCancelling ? (
+                    <>
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      <span>Cancelling...</span>
+                    </>
+                  ) : (
+                    <>
+                      <XCircle className="w-3 h-3" />
+                      <span>Cancel Visit</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
-            {/* Proceed to Doorstep OTP Verification button */}
-            <button
-              onClick={() => setIsOtpModalOpen(true)}
-              className="w-full bg-[#084d3e] hover:bg-[#063f33] text-white text-xs font-bold py-3.5 px-4 rounded-xl shadow-md flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer border border-emerald-900"
-            >
-              <KeyRound className="w-4 h-4 text-emerald-300" />
-              <span>Specialist Arrived • Verify OTP to Start Service</span>
-            </button>
+            {/* Proceed to Doorstep OTP Verification button: Strictly unlocked post-acceptance */}
+            {!isPreAcceptance && hasAssignedProvider && (
+              <button
+                onClick={() => setIsOtpModalOpen(true)}
+                className="w-full bg-[#084d3e] hover:bg-[#063f33] text-white text-xs font-bold py-3.5 px-4 rounded-xl shadow-md flex items-center justify-center gap-2 transition-all active:scale-[0.99] cursor-pointer border border-emerald-900"
+              >
+                <KeyRound className="w-4 h-4 text-emerald-300" />
+                <span>Specialist Arrived • Verify OTP to Start Service</span>
+              </button>
+            )}
           </>
         )}
       </div>
@@ -993,8 +1031,10 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
                 </div>
               </div>
               <button
+                type="button"
+                disabled={isCancelling}
                 onClick={() => setIsCancelModalOpen(false)}
-                className="text-slate-400 hover:text-slate-600 text-sm font-bold p-1 cursor-pointer"
+                className="text-slate-400 hover:text-slate-600 disabled:opacity-40 text-sm font-bold p-1 cursor-pointer"
               >
                 ✕
               </button>
@@ -1046,8 +1086,9 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
             <div className="pt-2 flex gap-2">
               <button
                 type="button"
+                disabled={isCancelling}
                 onClick={() => setIsCancelModalOpen(false)}
-                className="flex-1 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-50 transition-all cursor-pointer"
+                className="flex-1 py-2.5 rounded-xl border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-50 disabled:opacity-50 transition-all cursor-pointer"
               >
                 Keep Visit
               </button>
@@ -1055,9 +1096,16 @@ export const Screen4Tracking: React.FC<Screen4TrackingProps> = ({
                 type="button"
                 disabled={isCancelling}
                 onClick={handleConfirmCancellation}
-                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-xs shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-bold text-xs shadow-md transition-all flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                {isCancelling ? <span>Cancelling...</span> : <span>Confirm Cancel</span>}
+                {isCancelling ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Cancelling...</span>
+                  </>
+                ) : (
+                  <span>Confirm Cancel</span>
+                )}
               </button>
             </div>
           </div>

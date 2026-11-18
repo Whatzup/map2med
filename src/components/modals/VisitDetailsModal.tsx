@@ -109,24 +109,47 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
     }
   };
 
+  const statusLower = (booking.status || '').toLowerCase();
+  const preAcceptanceStatuses = [
+    'requested',
+    'searching',
+    'assigning',
+    'awaiting_provider_approval',
+    'reassigning',
+    'provider_cancelled',
+    'pending',
+    'no_provider_available'
+  ];
+  const isPreAcceptance = !isProviderView && preAcceptanceStatuses.includes(statusLower);
+
   const getStatusBadge = (status: BookingStatus) => {
-    switch (status) {
+    const s = (status || '').toLowerCase();
+    switch (s) {
       case 'completed':
         return <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-extrabold uppercase tracking-wider flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> Completed Visit</span>;
       case 'in_progress':
+      case 'service_started':
+      case 'awaiting_completion_confirmation':
         return <span className="px-3 py-1 rounded-full bg-teal-100 text-teal-800 border border-teal-300 text-xs font-extrabold uppercase tracking-wider flex items-center gap-1 animate-pulse"><Activity className="w-3.5 h-3.5" /> Care In Progress</span>;
       case 'arrived':
+      case 'arriving':
         return <span className="px-3 py-1 rounded-full bg-blue-100 text-blue-800 border border-blue-300 text-xs font-extrabold uppercase tracking-wider">Arrived on Site 🏠</span>;
+      case 'enroute':
       case 'en_route':
+      case 'on_the_way':
         return <span className="px-3 py-1 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-300 text-xs font-extrabold uppercase tracking-wider">En Route 🚗</span>;
+      case 'accepted':
       case 'assigned':
         return <span className="px-3 py-1 rounded-full bg-teal-100 text-teal-800 border border-teal-300 text-xs font-extrabold uppercase tracking-wider">Accepted &amp; Assigned</span>;
+      case 'requested':
       case 'confirmed':
-        return <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-xs font-extrabold uppercase tracking-wider animate-pulse">Awaiting Acceptance ⏳</span>;
+        return <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-xs font-extrabold uppercase tracking-wider animate-pulse">Confirming Specialist ⏳</span>;
+      case 'no_provider_available':
+        return <span className="px-3 py-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 text-xs font-extrabold uppercase tracking-wider">No Provider Available</span>;
       case 'cancelled':
         return <span className="px-3 py-1 rounded-full bg-rose-100 text-rose-800 border border-rose-300 text-xs font-extrabold uppercase tracking-wider">Cancelled / Declined</span>;
       default:
-        return <span className="px-3 py-1 rounded-full bg-slate-100 text-slate-800 border border-slate-300 text-xs font-extrabold uppercase tracking-wider">{String(status).replace('_', ' ')}</span>;
+        return <span className="px-3 py-1 rounded-full bg-slate-100 text-slate-800 border border-slate-300 text-xs font-extrabold uppercase tracking-wider">{String(status).replace(/_/g, ' ')}</span>;
     }
   };
 
@@ -187,16 +210,16 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
                   {getStatusBadge(booking.status)}
                 </div>
                 <span className="text-[11px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-full">
-                  {booking.status === 'confirmed' ? 'Step 1/5: Request Acceptance' :
-                   booking.status === 'assigned' ? 'Step 2/5: Transit Preparation' :
-                   booking.status === 'en_route' ? 'Step 3/5: En Route' :
-                   booking.status === 'arrived' ? 'Step 4/5: On-Site Arrival' :
-                   booking.status === 'in_progress' ? 'Step 5/5: In Progress Treatment' : 'Fulfilled'}
+                  {(statusLower === 'confirmed' || statusLower === 'requested') ? 'Step 1/5: Request Acceptance' :
+                   (statusLower === 'accepted' || statusLower === 'assigned') ? 'Step 2/5: Transit Preparation' :
+                   (statusLower === 'enroute' || statusLower === 'en_route' || statusLower === 'on_the_way') ? 'Step 3/5: En Route' :
+                   (statusLower === 'arrived' || statusLower === 'arriving') ? 'Step 4/5: On-Site Arrival' :
+                   (statusLower === 'in_progress' || statusLower === 'service_started' || statusLower === 'awaiting_completion_confirmation') ? 'Step 5/5: In Progress Treatment' : 'Fulfilled'}
                 </span>
               </div>
 
               {/* Stage-specific guidance & action buttons */}
-              {booking.status === 'confirmed' && (
+              {(statusLower === 'confirmed' || statusLower === 'requested') && (
                 <div className="p-3.5 bg-amber-50/80 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-bold text-amber-950">New Visit Request Pending Acceptance ⏳</p>
@@ -212,7 +235,7 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onUpdateStatus && onUpdateStatus(booking.id, 'assigned')}
+                      onClick={() => onUpdateStatus && onUpdateStatus(booking.id, 'accepted')}
                       className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center gap-1.5"
                     >
                       <Check className="w-3.5 h-3.5" />
@@ -222,7 +245,7 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
                 </div>
               )}
 
-              {booking.status === 'assigned' && (
+              {(statusLower === 'accepted' || statusLower === 'assigned') && (
                 <div className="p-3.5 bg-teal-50/80 border border-teal-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-bold text-teal-950">Visit Accepted · Ready for Departure 📋</p>
@@ -230,7 +253,7 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => onUpdateStatus && onUpdateStatus(booking.id, 'en_route')}
+                    onClick={() => onUpdateStatus && onUpdateStatus(booking.id, 'enroute')}
                     className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center gap-1.5"
                   >
                     <Truck className="w-4 h-4" />
@@ -239,7 +262,7 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
                 </div>
               )}
 
-              {booking.status === 'en_route' && (
+              {(statusLower === 'enroute' || statusLower === 'en_route' || statusLower === 'on_the_way') && (
                 <div className="p-3.5 bg-indigo-50/80 border border-indigo-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-bold text-indigo-950">Transit In Progress 🚗</p>
@@ -256,7 +279,7 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
                 </div>
               )}
 
-              {booking.status === 'arrived' && (
+              {(statusLower === 'arrived' || statusLower === 'arriving') && (
                 <div className="p-3.5 bg-blue-50/80 border border-blue-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-bold text-blue-950">Arrived at Patient Doorstep 🏠</p>
@@ -273,14 +296,14 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
                 </div>
               )}
 
-              {booking.status === 'in_progress' && (
+              {(statusLower === 'in_progress' || statusLower === 'service_started' || statusLower === 'awaiting_completion_confirmation') && (
                 <div className="p-3.5 bg-amber-50/80 border border-amber-200 rounded-xl">
                   <p className="text-xs font-bold text-amber-950">Care Session In Progress 🩺</p>
                   <p className="text-[11px] text-amber-800">Administer procedure and enter vitals below. When finished, click <strong>"Save Vitals &amp; Complete Visit"</strong>.</p>
                 </div>
               )}
 
-              {booking.status === 'completed' && (
+              {statusLower === 'completed' && (
                 <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <p className="text-xs text-emerald-900 font-medium">This visit has been completed and permanently archived in EHR records.</p>
@@ -356,7 +379,7 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
               <div className="bg-white/80 p-4 rounded-xl border border-dashed border-amber-300 text-center space-y-1">
                 <p className="text-xs font-bold text-amber-900">No Vitals Recorded For This Visit Yet</p>
                 <p className="text-[11px] text-slate-500">
-                  Vitals for Visit #{booking.id} will appear here once recorded on site by your assigned medical specialist ({booking.providerName || 'Care Specialist'}).
+                  Vitals for Visit #{booking.id} will appear here once recorded on site by your assigned medical specialist ({isPreAcceptance ? 'Care Specialist — confirming' : (booking.providerName || 'Care Specialist')}).
                 </p>
               </div>
             )}
@@ -538,8 +561,8 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
                 <Stethoscope className="w-3.5 h-3.5 text-teal-600" /> Assigned Specialist &amp; Billing
               </h4>
               <div className="space-y-1 text-slate-700">
-                <p><strong>Practitioner:</strong> {booking.providerName || 'Provider will be assigned shortly'}</p>
-                <p><strong>Phone:</strong> {booking.providerPhone || 'Assigned on confirmation'}</p>
+                <p><strong>Practitioner:</strong> {isPreAcceptance ? 'Provider confirmation in progress' : (booking.providerName || 'Provider will be assigned shortly')}</p>
+                <p><strong>Phone:</strong> {isPreAcceptance ? 'Unlocked upon confirmation' : (booking.maskedCallEnabled ? 'Masked Call Bridge Active' : (booking.providerPhone || 'Assigned on confirmation'))}</p>
                 <p><strong>Base Service Fee:</strong> ₹{booking.basePrice}</p>
                 {booking.addons && booking.addons.length > 0 && (
                   <p><strong>Add-ons:</strong> {booking.addons.map(a => `${a.name} (+₹${a.price})`).join(', ')}</p>

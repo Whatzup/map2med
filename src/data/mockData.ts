@@ -628,39 +628,136 @@ export const INITIAL_PROVIDERS: HealthcareProvider[] = [
   }
 ];
 
-export const INITIAL_BOOKINGS: Booking[] = [];
+export const INITIAL_BOOKINGS: Booking[] = [
+  {
+    id: 'CX-2026-4821',
+    patientId: 'usr-patient-default',
+    serviceId: 'srv-inj-admin',
+    serviceName: 'Injection Administration & IV Drip Setup',
+    category: 'injections' as any,
+    serviceType: 'Home Visit',
+    patientName: 'Patient User',
+    patientAge: 32,
+    patientGender: 'Male',
+    patientPhone: '+91 98765 43210',
+    patientAddress: 'BIS DLF Phase 5, Gurugram',
+    date: '2026-10-30',
+    timeSlot: 'Immediate (18 Mins)',
+    status: 'completed' as any,
+    providerId: 'spec-1',
+    providerName: 'Amit Kumar',
+    providerPhone: '+91 98712 34567',
+    providerTitle: 'Registered Nurse (RN)',
+    basePrice: 298,
+    addons: [],
+    platformFee: 30,
+    discount: 0,
+    totalAmount: 328,
+    paymentMethod: 'upi' as any,
+    paymentStatus: 'paid' as any,
+    medicalNotes: 'Sterile IV cannulation completed with normal post-procedure vitals.',
+    vitalsRecorded: {
+      bloodPressure: '120/80',
+      pulseRate: '74 bpm',
+      spO2: '98%',
+      temperature: '98.4 °F'
+    },
+    startServiceOtp: '8421',
+    otpCode: '8421',
+    bookingItems: [
+      {
+        id: 'item-1',
+        serviceId: 'srv-inj-admin',
+        title: 'Injection Administration',
+        subtitle: 'At Home • Single Nurse',
+        price: 99,
+        quantity: 1,
+        status: 'completed' as const
+      },
+      {
+        id: 'item-2',
+        serviceId: 'srv-iv-drip',
+        title: 'IV Drip Setup',
+        subtitle: 'Hospital-grade care',
+        price: 199,
+        quantity: 1,
+        status: 'completed' as const
+      }
+    ],
+    createdAt: '2026-10-30T10:15:00.000Z'
+  },
+  {
+    id: 'CX-2026-3190',
+    patientId: 'usr-patient-default',
+    serviceId: 'lab-blood',
+    serviceName: 'Lab Test (Blood) - Doorstep Phlebotomy',
+    category: 'lab' as any,
+    serviceType: 'Home Visit',
+    patientName: 'Patient User',
+    patientAge: 32,
+    patientGender: 'Male',
+    patientPhone: '+91 98765 43210',
+    patientAddress: 'BIS DLF Phase 5, Gurugram',
+    date: '2026-10-28',
+    timeSlot: 'Morning (09:00 AM)',
+    status: 'completed' as any,
+    providerId: 'spec-1',
+    providerName: 'Amit Kumar',
+    providerPhone: '+91 98712 34567',
+    providerTitle: 'Certified Phlebotomist',
+    basePrice: 499,
+    addons: [],
+    platformFee: 30,
+    discount: 0,
+    totalAmount: 529,
+    paymentMethod: 'card' as any,
+    paymentStatus: 'paid' as any,
+    medicalNotes: 'Fasting blood sample drawn using sterile vacutainer.',
+    vitalsRecorded: {
+      bloodPressure: '118/78',
+      pulseRate: '72 bpm',
+      spO2: '99%',
+      temperature: '98.2 °F'
+    },
+    startServiceOtp: '3190',
+    otpCode: '3190',
+    bookingItems: [
+      {
+        id: 'item-1',
+        serviceId: 'lab-blood',
+        title: 'Lab Test (Blood)',
+        subtitle: 'Basic Panel (12 Tests)',
+        price: 499,
+        quantity: 1,
+        status: 'completed' as const
+      }
+    ],
+    createdAt: '2026-10-28T09:00:00.000Z'
+  }
+];
 
 export const INITIAL_PATIENT: PatientUser = {
-  id: 'usr-patient-rahul',
-  name: 'Rahul Sharma',
-  email: 'rahul.sharma@map2medic.in',
-  phone: '+91 98765 43210',
+  id: '',
+  name: 'Patient User',
+  email: '',
+  phone: '',
   avatar: '',
-  address: 'B12 DLF Phase 3, Gurugram',
-  landmark: 'Near Cyber City Metro Station',
-  age: 35,
-  gender: 'Male',
-  dateOfBirth: '1991-04-12',
-  bloodGroup: 'O+',
-  allergies: 'Penicillin, Sulfa drugs',
-  medicalHistory: 'Mild hypertension, Regular wellness checkups',
+  address: 'BIS DLF Phase 5, Gurugram',
+  landmark: '',
+  age: 30,
+  gender: '',
+  dateOfBirth: '',
+  bloodGroup: '',
+  allergies: '',
+  medicalHistory: '',
   emergencyContact: {
-    name: 'Pooja Sharma',
-    relationship: 'Spouse',
-    phone: '+91 98765 00000'
+    name: '',
+    relationship: '',
+    phone: ''
   },
-  insuranceProvider: 'Star Health Premier',
-  insurancePolicyNumber: 'SHP-2026-9921',
-  prescriptions: [
-    {
-      id: 'rx-001',
-      medicationName: 'Amoxicillin 500mg',
-      dosage: '1 capsule',
-      frequency: 'Twice daily after food',
-      doctor: 'Dr. Priya Sharma (MD)',
-      date: '2026-10-20'
-    }
-  ]
+  insuranceProvider: '',
+  insurancePolicyNumber: '',
+  prescriptions: []
 };
 
 export const INITIAL_PATIENT_DEMAND_POINTS: PatientDemandPoint[] = [
@@ -672,7 +769,7 @@ export const INITIAL_PATIENT_DEMAND_POINTS: PatientDemandPoint[] = [
     isWithinRadius: true,
     areaName: 'Springfield Sector 14',
     demandLevel: 'normal',
-    patientName: 'Rahul Sharma',
+    patientName: 'Patient Request',
     requestedProcedure: 'Sterile Wound Dressing & Antiseptic Care',
     distanceKm: 2.4,
     etaMinutes: 12,
@@ -772,4 +869,6 @@ export const INITIAL_PATIENT_DEMAND_POINTS: PatientDemandPoint[] = [
     surgeMultiplier: '2.2x High'
   }
 ];
+
+export * from './flowMockData';
 

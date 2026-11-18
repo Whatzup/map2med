@@ -56,10 +56,31 @@ const AppContent: React.FC = () => {
     showToast
   } = useCareX();
 
-  const assignedProvider = providers.find(p => p.id === activeBooking?.providerId) || providers[0];
-  const activeSpecialistName = activeBooking?.providerName || assignedProvider?.name || 'Care Specialist';
-  const activeSpecialistAvatar = assignedProvider?.avatar || '/assets/ui/hero_doctor.png';
-  const activeSpecialistRole = assignedProvider?.title || 'Care Specialist • RN';
+  const preAcceptanceStatuses = [
+    'requested',
+    'searching',
+    'assigning',
+    'awaiting_provider_approval',
+    'reassigning',
+    'provider_cancelled',
+    'pending',
+    'no_provider_available'
+  ];
+  const isPreAcceptance = Boolean(
+    activeBooking && preAcceptanceStatuses.includes((activeBooking.status || '').toLowerCase())
+  );
+  const assignedProvider = !isPreAcceptance && activeBooking?.providerId
+    ? providers.find(p => p.id === activeBooking.providerId)
+    : undefined;
+  const activeSpecialistName = !isPreAcceptance && activeBooking?.providerId
+    ? (activeBooking?.providerName || assignedProvider?.name || 'Care Specialist')
+    : 'Finding Care Provider...';
+  const activeSpecialistAvatar = !isPreAcceptance && activeBooking?.providerId
+    ? (activeBooking?.providerAvatar || assignedProvider?.avatar || '/assets/ui/hero_doctor.png')
+    : '/assets/ui/hero_doctor_seamless.jpg';
+  const activeSpecialistRole = !isPreAcceptance && activeBooking?.providerId
+    ? (activeBooking?.providerTitle || assignedProvider?.title || 'Care Specialist • RN')
+    : 'Care Dispatch';
 
   // Modals state
   const [isCallOpen, setIsCallOpen] = useState(false);
@@ -104,8 +125,11 @@ const AppContent: React.FC = () => {
       setFlowCurrentScreen(2);
       setActiveTab('booking');
     } else if (tab === 'orders') {
-      if (activeBooking && (activeBooking.status === 'in_progress' || activeBooking.status === 'service_started')) {
+      const s = (activeBooking?.status || '').toLowerCase();
+      if (s === 'in_progress' || s === 'service_started' || s === 'awaiting_completion_confirmation') {
         setFlowCurrentScreen(5);
+      } else if (activeBooking && preAcceptanceStatuses.includes(s)) {
+        setFlowCurrentScreen(3);
       } else {
         setFlowCurrentScreen(4);
       }
@@ -158,9 +182,18 @@ const AppContent: React.FC = () => {
           onBackToCart={() => setIsPaymentStep(false)}
           onPaymentSuccess={async (method, details) => {
             setIsPaymentStep(false);
-            await submitOrderFromCart(method, details, cartBookingMeta);
-            setFlowCurrentScreen(4);
-            setActiveTab('orders');
+            const created = await submitOrderFromCart(method, details, cartBookingMeta);
+            if (created) {
+              const s = (created.status || '').toLowerCase();
+              if (s === 'in_progress' || s === 'service_started') {
+                setFlowCurrentScreen(5);
+              } else if (['accepted', 'assigned', 'enroute', 'en_route', 'on_the_way', 'arrived', 'arriving'].includes(s)) {
+                setFlowCurrentScreen(4);
+              } else {
+                setFlowCurrentScreen(3);
+              }
+              setActiveTab('orders');
+            }
           }}
         />
       );
@@ -186,7 +219,14 @@ const AppContent: React.FC = () => {
               setActiveTab('booking');
             }}
             onNavigateToTracking={(step?: 3 | 4 | 5) => {
-              const targetStep = step || (activeBooking?.status === 'in_progress' ? 5 : activeBooking?.status === 'en_route' ? 4 : 3);
+              const s = (activeBooking?.status || '').toLowerCase();
+              const targetStep = step || (
+                s === 'in_progress' || s === 'service_started'
+                  ? 5
+                  : ['accepted', 'assigned', 'enroute', 'en_route', 'on_the_way', 'arrived', 'arriving'].includes(s)
+                  ? 4
+                  : 3
+              );
               setFlowCurrentScreen(targetStep);
               setActiveTab('orders');
             }}
@@ -231,7 +271,8 @@ const AppContent: React.FC = () => {
           <Screen3Assignment
             bookingId={activeBooking?.id?.replace(/^booking-/, '') || 'CX-2026-8716'}
             onSpecialistAssigned={() => {
-              assignSpecialistToActiveBooking();
+              setFlowCurrentScreen(4);
+              setActiveTab('orders');
             }}
             onAddressClick={() => setIsAddressModalOpen(true)}
             onCallSupportClick={handleOpenSupportCall}

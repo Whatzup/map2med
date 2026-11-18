@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
   ChevronLeft, 
   Trash2, 
@@ -20,7 +20,8 @@ import {
   CheckCircle2,
   Stethoscope,
   Zap,
-  ShieldCheck
+  ShieldCheck,
+  Loader2
 } from 'lucide-react';
 import { HeaderBar } from './HeaderBar';
 import { useCareX } from '../../context/CareXContext';
@@ -80,7 +81,7 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
   onTabChange,
   deliveryAddress
 }) => {
-  const { selectedAddress, patientUser, providers, showToast, activeBooking, hasActiveBooking } = useCareX();
+  const { selectedAddress, patientUser, providers, fetchEligibleProviders, showToast, activeBooking, hasActiveBooking } = useCareX();
 
   const isVisitActive = Boolean(
     hasActiveBooking && 
@@ -100,7 +101,33 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
 
   // 3. Care Specialist Assignment (Auto-assign vs Manual Nurse Selection)
   const [careAssignmentMode, setCareAssignmentMode] = useState<'auto' | 'manual'>('auto');
-  const [selectedNurseId, setSelectedNurseId] = useState<string>(() => providers.find(p => p.isAvailable)?.id || providers[0]?.id || 'prov-priya-nair');
+  const [eligibleManualProviders, setEligibleManualProviders] = useState<any[]>([]);
+  const [isLoadingManualProviders, setIsLoadingManualProviders] = useState(false);
+  const [selectedNurseId, setSelectedNurseId] = useState<string>('');
+
+  useEffect(() => {
+    if (careAssignmentMode !== 'manual') return;
+    let active = true;
+    const loadEligible = async () => {
+      setIsLoadingManualProviders(true);
+      try {
+        const sIds = cartItems.map(c => c.service.id).filter(Boolean);
+        const list = await fetchEligibleProviders(sIds);
+        if (!active) return;
+        const safeList = Array.isArray(list) ? list : [];
+        setEligibleManualProviders(safeList);
+        setSelectedNurseId(prev => (prev && safeList.some(p => p.id === prev) ? prev : (safeList[0]?.id || '')));
+      } catch {
+        if (active) setEligibleManualProviders([]);
+      } finally {
+        if (active) setIsLoadingManualProviders(false);
+      }
+    };
+    loadEligible();
+    return () => {
+      active = false;
+    };
+  }, [careAssignmentMode, cartItems, fetchEligibleProviders]);
 
   // 4. Clinical Compliance & Rx Readiness State
   const [isRxConfirmed, setIsRxConfirmed] = useState(true);
@@ -197,8 +224,8 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
       };
     });
 
-    const selectedNurse = careAssignmentMode === 'manual'
-      ? providers.find(p => p.id === selectedNurseId) || providers[0]
+    const selectedNurse = careAssignmentMode === 'manual' && selectedNurseId
+      ? (eligibleManualProviders.find(p => p.id === selectedNurseId) || providers.find(p => p.id === selectedNurseId))
       : undefined;
 
     const meta: CartBookingMeta = {
@@ -660,71 +687,95 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
                   </div>
                 </div>
                 <span className="text-[9.5px] font-extrabold uppercase text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                  {careAssignmentMode === 'auto' ? 'Auto-Dispatch' : 'Patient Pick'}
+                  {careAssignmentMode === 'auto' ? 'Option A: Auto-Assign' : 'Option B: Self-Selection'}
                 </span>
               </div>
 
               {/* Mode Toggle Pills */}
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => setCareAssignmentMode('auto')}
-                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
                     careAssignmentMode === 'auto'
-                      ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-500 shadow-2xs'
+                      ? 'border-emerald-600 bg-emerald-50/80 ring-2 ring-emerald-500/80 shadow-xs'
                       : 'border-slate-200 bg-slate-50/60 hover:bg-slate-100 text-slate-600'
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1">
+                    <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
                       <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
-                      <span>Auto-Assign</span>
+                      <span>Auto-Assign Best Specialist</span>
                     </span>
-                    {careAssignmentMode === 'auto' && <Check className="w-3.5 h-3.5 text-emerald-700 stroke-[3]" />}
+                    {careAssignmentMode === 'auto' && <Check className="w-4 h-4 text-emerald-700 stroke-[3]" />}
                   </div>
-                  <p className="text-[10px] text-slate-500 mt-1 leading-snug">
-                    Fastest dispatch (15-20 min). Automatically routes to closest available DB nurse.
+                  <span className="inline-block mt-0.5 text-[9px] font-bold text-emerald-700 bg-emerald-100/70 px-1.5 py-0.2 rounded">
+                    Default · Fastest Response
+                  </span>
+                  <p className="text-[10px] text-slate-500 mt-1.5 leading-snug font-medium">
+                    System automatically finds and assigns the best available provider based on skills, ability, and distance.
                   </p>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setCareAssignmentMode('manual')}
-                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                  className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
                     careAssignmentMode === 'manual'
-                      ? 'border-emerald-600 bg-emerald-50/70 ring-1 ring-emerald-500 shadow-2xs'
+                      ? 'border-emerald-600 bg-emerald-50/80 ring-2 ring-emerald-500/80 shadow-xs'
                       : 'border-slate-200 bg-slate-50/60 hover:bg-slate-100 text-slate-600'
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1">
+                    <span className="text-xs font-black text-slate-900 flex items-center gap-1.5">
                       <Users className="w-3.5 h-3.5 text-emerald-700" />
-                      <span>Choose Nurse</span>
+                      <span>Choose My Own Specialist</span>
                     </span>
-                    {careAssignmentMode === 'manual' && <Check className="w-3.5 h-3.5 text-emerald-700 stroke-[3]" />}
+                    {careAssignmentMode === 'manual' && <Check className="w-4 h-4 text-emerald-700 stroke-[3]" />}
                   </div>
-                  <p className="text-[10px] text-slate-500 mt-1 leading-snug">
-                    Pick your preferred verified nurse from the database list.
+                  <span className="inline-block mt-0.5 text-[9px] font-bold text-teal-700 bg-teal-100/70 px-1.5 py-0.2 rounded">
+                    Patient Self-Selection
+                  </span>
+                  <p className="text-[10px] text-slate-500 mt-1.5 leading-snug font-medium">
+                    Browse eligible nearby providers, compare live distance &amp; skills, and send a direct 20-second booking request.
                   </p>
                 </button>
               </div>
 
-              {/* Patient Selection of Available Nurses from DB */}
+              {/* Patient Selection of Available Nurses from DB (Live Exclusivity Filtered) */}
               {careAssignmentMode === 'manual' && (
                 <div className="space-y-2 pt-2 border-t border-slate-100 animate-in fade-in duration-150">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-                      Available In Database ({providers.filter(p => p.isAvailable !== false).length})
+                      Eligible Available Specialists ({eligibleManualProviders.length})
                     </span>
                     <span className="text-[9.5px] font-semibold text-emerald-700">
-                      Live Verified Standby
+                      100% Skill Match &amp; Free
                     </span>
                   </div>
 
-                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1 scrollbar-thin">
-                    {providers
-                      .filter(p => p.isAvailable !== false)
-                      .map((nurse) => {
+                  {isLoadingManualProviders ? (
+                    <div className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center gap-2 text-xs font-bold text-slate-600">
+                      <Loader2 className="w-4 h-4 animate-spin text-emerald-700" />
+                      <span>Checking live availability &amp; skills...</span>
+                    </div>
+                  ) : eligibleManualProviders.length === 0 ? (
+                    <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/80 text-center space-y-2">
+                      <p className="text-xs font-bold text-amber-950">
+                        All qualified specialists are currently engaged on active visits.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setCareAssignmentMode('auto')}
+                        className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <Zap className="w-3 h-3 text-amber-300 fill-amber-300" />
+                        <span>Switch to Auto-Assign Queue</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-56 overflow-y-auto pr-1 scrollbar-thin">
+                      {eligibleManualProviders.map((nurse) => {
                         const isSelected = selectedNurseId === nurse.id;
                         return (
                           <div
@@ -738,7 +789,7 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
                               <img
-                                src={nurse.avatar || '/assets/ui/hero_doctor.png'}
+                                src={nurse.avatar || '/assets/ui/hero_doctor_seamless.jpg'}
                                 alt={nurse.name}
                                 className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
                               />
@@ -760,7 +811,7 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
                                     <span>{nurse.rating || 4.9}</span>
                                   </span>
                                   <span className="text-slate-400">({nurse.reviewCount || 100}+ visits)</span>
-                                  <span className="text-emerald-700 font-bold">• {nurse.etaMinutes || 18}m away</span>
+                                  <span className="text-emerald-700 font-bold">• {nurse.distanceKm ? `${nurse.distanceKm} km · ` : ''}{nurse.etaMinutes || 18}m away</span>
                                 </div>
                               </div>
                             </div>
@@ -775,7 +826,8 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
                           </div>
                         );
                       })}
-                  </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

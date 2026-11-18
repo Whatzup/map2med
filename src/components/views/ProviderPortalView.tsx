@@ -41,7 +41,8 @@ import {
   XCircle,
   Truck,
   LogOut,
-  KeyRound
+  KeyRound,
+  Timer
 } from 'lucide-react';
 
 export const ProviderPortalView: React.FC = () => {
@@ -61,12 +62,20 @@ export const ProviderPortalView: React.FC = () => {
     setActiveTab,
     logout,
     verifyOtpAndStartService,
-    completeBookingByProvider
+    completeBookingByProvider,
+    startActiveBookingJourney,
+    markActiveBookingArrived,
+    fetchIncomingRequestsForProvider,
+    respondToBookingRequest
   } = useCareX();
 
   const [otpModalBooking, setOtpModalBooking] = useState<Booking | null>(null);
   const [enteredOtp, setEnteredOtp] = useState('');
   const [otpError, setOtpError] = useState('');
+
+  // 20-second incoming urgent requests state
+  const [incomingRequests, setIncomingRequests] = useState<any[]>([]);
+  const [isRespondingRequest, setIsRespondingRequest] = useState(false);
 
   // Route / View Mode: 'profile' (Home Read-Only Profile) vs 'edit-profile' (Dedicated Edit Page)
   const [viewMode, setViewMode] = useState<'profile' | 'edit-profile'>('profile');
@@ -119,6 +128,40 @@ export const ProviderPortalView: React.FC = () => {
     }
   }, [currentProvider]);
 
+  // 15-second incoming requests polling for current logged in provider
+  React.useEffect(() => {
+    if (!currentProvider?.id) return;
+    let isMounted = true;
+
+    const checkIncoming = async () => {
+      try {
+        const reqs = await fetchIncomingRequestsForProvider(currentProvider.id);
+        if (isMounted) {
+          setIncomingRequests(reqs || []);
+        }
+      } catch {}
+    };
+
+    checkIncoming();
+    const interval = setInterval(checkIncoming, 1000);
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+    };
+  }, [currentProvider?.id, fetchIncomingRequestsForProvider]);
+
+  const handleProviderRespond = async (requestId: string, action: 'ACCEPT' | 'DECLINE') => {
+    if (!currentProvider?.id) return;
+    setIsRespondingRequest(true);
+    try {
+      await respondToBookingRequest(requestId, action, currentProvider.id);
+      setIncomingRequests(prev => prev.filter(r => r.requestId !== requestId));
+      refreshData();
+    } finally {
+      setIsRespondingRequest(false);
+    }
+  };
+
   if (!currentProvider) {
     return (
       <div className="min-h-screen bg-slate-50 py-16 px-4 flex flex-col items-center justify-center text-center">
@@ -139,8 +182,8 @@ export const ProviderPortalView: React.FC = () => {
     );
   }
 
-  // Filter provider's assigned jobs
-  const providerJobs = (bookings || []).filter(b => Boolean(b && (b.providerId === currentProvider.id || !b.providerId || b.providerId === 'prov-001')));
+  // Filter strictly to this provider's own accepted/completed/cancelled jobs (never unaccepted !b.providerId bookings)
+  const providerJobs = (bookings || []).filter(b => Boolean(b && b.providerId === currentProvider.id));
   const pendingVisits = providerJobs.filter(b => Boolean(b && b.status && b.status !== 'completed' && b.status !== 'cancelled'));
   const completedVisits = providerJobs.filter(b => Boolean(b && b.status === 'completed'));
   const cancelledVisits = providerJobs.filter(b => Boolean(b && b.status === 'cancelled'));
@@ -252,6 +295,79 @@ export const ProviderPortalView: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-50/70 py-8 px-4 sm:px-6 lg:px-8">
       <div className="max-w-7xl mx-auto space-y-6">
+
+        {/* INCOMING 20-SECOND VISIT REQUESTS ALERT MODAL / BANNER */}
+        {incomingRequests.length > 0 && (
+          <div className="space-y-4">
+            {incomingRequests.map((req) => (
+              <div 
+                key={req.requestId}
+                className="bg-gradient-to-r from-amber-600 via-amber-700 to-emerald-800 text-white p-5 sm:p-6 rounded-3xl shadow-xl border-2 border-amber-300 animate-in bounce-in duration-300 relative overflow-hidden"
+              >
+                {/* Visual live 20s progress bar */}
+                <div className="absolute top-0 inset-x-0 bg-black/25 h-2.5">
+                  <div 
+                    className="bg-white h-full transition-all duration-1000 ease-linear shadow-xs"
+                    style={{ width: `${Math.min(100, Math.max(0, (req.remainingSeconds / 20) * 100))}%` }}
+                  />
+                </div>
+
+                <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 mt-2">
+                  <div className="space-y-1.5 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-white/20 border border-white/30 tracking-wider">
+                        ⚡ URGENT DISPATCH OFFER
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-black/25 border border-white/20 text-amber-100">
+                        Attempt #{req.attemptNumber || 1}{req.passNumber && req.passNumber > 1 ? ` · Pass ${req.passNumber}` : ''}
+                      </span>
+                      <span className="flex items-center gap-1.5 font-mono text-sm font-black text-amber-200 bg-black/30 px-2.5 py-0.5 rounded-full border border-amber-300/40">
+                        <Timer className="w-4 h-4 animate-spin text-amber-300" />
+                        00:{String(req.remainingSeconds).padStart(2, '0')} Remaining
+                      </span>
+                    </div>
+
+                    <h3 className="text-lg font-black tracking-tight text-white">
+                      New Patient Visit Request: {req.serviceName}
+                    </h3>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-amber-50 font-medium">
+                      <div>
+                        <p>Patient: <strong className="text-white">{req.patientName}</strong> ({req.patientPhone})</p>
+                        <p className="truncate"><MapPin className="w-3.5 h-3.5 inline mr-1 text-emerald-200" />{req.deliveryAddress}</p>
+                      </div>
+                      <div>
+                        <p>Visit Total: <strong className="text-white text-sm font-black">₹{req.totalAmount}</strong></p>
+                        <p>Time Slot: <strong className="text-white">{req.timeSlot}</strong></p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Accept / Decline CTA Buttons */}
+                  <div className="flex items-center gap-2.5 shrink-0 self-stretch md:self-auto">
+                    <button
+                      type="button"
+                      disabled={isRespondingRequest}
+                      onClick={() => handleProviderRespond(req.requestId, 'DECLINE')}
+                      className="flex-1 md:flex-none px-5 py-3 bg-white/10 hover:bg-white/20 border border-white/30 text-white rounded-2xl text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      Decline
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRespondingRequest}
+                      onClick={() => handleProviderRespond(req.requestId, 'ACCEPT')}
+                      className="flex-1 md:flex-none px-6 py-3 bg-white hover:bg-emerald-50 text-emerald-950 font-black rounded-2xl text-xs shadow-lg transition-all cursor-pointer flex items-center justify-center gap-2 active:scale-95 disabled:opacity-50"
+                    >
+                      <Check className="w-4 h-4 stroke-[3] text-emerald-700" />
+                      <span>Accept Visit (00:{String(req.remainingSeconds).padStart(2, '0')})</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* ========================================================================= */}
         {/* VIEW MODE 1: READ-ONLY PROVIDER PROFILE & OPERATIONAL DASHBOARD (HOME PAGE) */}
@@ -467,22 +583,23 @@ export const ProviderPortalView: React.FC = () => {
                     <div className="space-y-3">
                       {displayJobs.length > 0 ? (
                         displayJobs.map((job) => {
+                          const statusLower = (job.status || '').toLowerCase();
                           const stageSteps = [
-                            { id: 'confirmed', label: '1. Request', num: 1 },
-                            { id: 'assigned', label: '2. Accepted', num: 2 },
-                            { id: 'en_route', label: '3. En Route', num: 3 },
+                            { id: 'requested', label: '1. Request', num: 1 },
+                            { id: 'accepted', label: '2. Accepted', num: 2 },
+                            { id: 'enroute', label: '3. En Route', num: 3 },
                             { id: 'arrived', label: '4. Arrived', num: 4 },
                             { id: 'in_progress', label: '5. In Progress', num: 5 },
                             { id: 'completed', label: '6. Completed', num: 6 },
                           ];
 
                           const currentStepNum = 
-                            job.status === 'confirmed' ? 1 :
-                            job.status === 'assigned' ? 2 :
-                            job.status === 'en_route' ? 3 :
-                            job.status === 'arrived' ? 4 :
-                            job.status === 'in_progress' ? 5 :
-                            job.status === 'completed' ? 6 : 0;
+                            (statusLower === 'requested' || statusLower === 'confirmed') ? 1 :
+                            (statusLower === 'accepted' || statusLower === 'assigned') ? 2 :
+                            (statusLower === 'enroute' || statusLower === 'en_route' || statusLower === 'on_the_way') ? 3 :
+                            (statusLower === 'arrived' || statusLower === 'arriving') ? 4 :
+                            (statusLower === 'in_progress' || statusLower === 'service_started' || statusLower === 'awaiting_completion_confirmation') ? 5 :
+                            statusLower === 'completed' ? 6 : 0;
 
                           return (
                             <div 
@@ -500,26 +617,26 @@ export const ProviderPortalView: React.FC = () => {
 
                                 <div className="flex items-center gap-2">
                                   <span className={`text-[10px] font-extrabold uppercase px-2.5 py-0.5 rounded-full border ${
-                                    job.status === 'completed'
+                                    statusLower === 'completed'
                                       ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                                      : job.status === 'cancelled'
+                                      : statusLower === 'cancelled'
                                         ? 'bg-rose-100 text-rose-900 border-rose-300'
-                                        : job.status === 'in_progress'
+                                        : (statusLower === 'in_progress' || statusLower === 'service_started' || statusLower === 'awaiting_completion_confirmation')
                                           ? 'bg-teal-100 text-teal-900 border-teal-300 animate-pulse'
-                                          : job.status === 'arrived'
+                                          : (statusLower === 'arrived' || statusLower === 'arriving')
                                             ? 'bg-blue-100 text-blue-900 border-blue-300'
-                                            : job.status === 'en_route'
+                                            : (statusLower === 'enroute' || statusLower === 'en_route' || statusLower === 'on_the_way')
                                               ? 'bg-indigo-100 text-indigo-900 border-indigo-300'
-                                              : job.status === 'assigned'
+                                              : (statusLower === 'accepted' || statusLower === 'assigned')
                                                 ? 'bg-teal-50 text-teal-800 border-teal-200'
                                                 : 'bg-amber-100 text-amber-900 border-amber-300 animate-pulse'
                                   }`}>
-                                    {job.status === 'confirmed' ? 'Awaiting Acceptance ⏳' :
-                                     job.status === 'assigned' ? 'Accepted · Transit Ready' :
-                                     job.status === 'en_route' ? 'En Route 🚗' :
-                                     job.status === 'arrived' ? 'Arrived on Site 🏠' :
-                                     job.status === 'in_progress' ? 'Care In Progress 🩺' :
-                                     job.status === 'completed' ? 'Completed ✅' :
+                                    {(statusLower === 'confirmed' || statusLower === 'requested') ? 'Awaiting Acceptance ⏳' :
+                                     (statusLower === 'accepted' || statusLower === 'assigned') ? 'Accepted · Transit Ready' :
+                                     (statusLower === 'enroute' || statusLower === 'en_route' || statusLower === 'on_the_way') ? 'En Route 🚗' :
+                                     (statusLower === 'arrived' || statusLower === 'arriving') ? 'Arrived on Site 🏠' :
+                                     (statusLower === 'in_progress' || statusLower === 'service_started' || statusLower === 'awaiting_completion_confirmation') ? 'Care In Progress 🩺' :
+                                     statusLower === 'completed' ? 'Completed ✅' :
                                      'Cancelled / Declined ❌'}
                                   </span>
                                   <span className="text-xs font-bold font-mono text-teal-900">₹{job.totalAmount}</span>
@@ -551,17 +668,17 @@ export const ProviderPortalView: React.FC = () => {
                               )}
 
                               {/* PROGRESSIVE LIFECYCLE STEP TRACKER */}
-                              {job.status !== 'cancelled' && (
+                              {statusLower !== 'cancelled' && (
                                 <div className="p-2.5 bg-white/80 rounded-xl border border-slate-200/70 space-y-1.5">
                                   <div className="flex items-center justify-between text-[10px] font-bold text-slate-500">
                                     <span className="text-teal-900 font-extrabold flex items-center gap-1">
                                       <Activity className="w-3 h-3 text-teal-700" />
-                                      {job.status === 'confirmed' && 'New Request: Patient booking awaiting your approval'}
-                                      {job.status === 'assigned' && 'Accepted: Ready to depart for patient address'}
-                                      {job.status === 'en_route' && 'Transit In Progress: Traveling to patient address 🚗'}
-                                      {job.status === 'arrived' && 'On-Site: Arrived at patient doorstep 🏠'}
-                                      {job.status === 'in_progress' && 'Treatment Underway: Administer care & record vitals 🩺'}
-                                      {job.status === 'completed' && 'Fulfilled: Electronic clinical record archived ✅'}
+                                      {(statusLower === 'confirmed' || statusLower === 'requested') && 'New Request: Patient booking awaiting your approval'}
+                                      {(statusLower === 'accepted' || statusLower === 'assigned') && 'Accepted: Ready to depart for patient address'}
+                                      {(statusLower === 'enroute' || statusLower === 'en_route' || statusLower === 'on_the_way') && 'Transit In Progress: Traveling to patient address 🚗'}
+                                      {(statusLower === 'arrived' || statusLower === 'arriving') && 'On-Site: Arrived at patient doorstep 🏠'}
+                                      {(statusLower === 'in_progress' || statusLower === 'service_started' || statusLower === 'awaiting_completion_confirmation') && 'Treatment Underway: Administer care & record vitals 🩺'}
+                                      {statusLower === 'completed' && 'Fulfilled: Electronic clinical record archived ✅'}
                                     </span>
                                     <span className="font-mono text-[9px] text-slate-400">Step {currentStepNum}/6</span>
                                   </div>
@@ -603,7 +720,7 @@ export const ProviderPortalView: React.FC = () => {
 
                                 <div className="flex items-center gap-2 self-end sm:self-auto flex-wrap">
                                   {/* Stage 1: confirmed -> Accept or Decline */}
-                                  {job.status === 'confirmed' && (
+                                  {(statusLower === 'confirmed' || statusLower === 'requested') && (
                                     <>
                                       <button
                                         type="button"
@@ -621,7 +738,7 @@ export const ProviderPortalView: React.FC = () => {
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          handleUpdateStatus(job.id, 'assigned');
+                                          handleUpdateStatus(job.id, 'accepted');
                                         }}
                                         className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs flex items-center gap-1.5"
                                         title="Accept this patient appointment"
@@ -632,13 +749,13 @@ export const ProviderPortalView: React.FC = () => {
                                     </>
                                   )}
 
-                                  {/* Stage 2: assigned -> Start Travel (En Route) */}
-                                  {job.status === 'assigned' && (
+                                  {/* Stage 2: accepted / assigned -> Start Travel (En Route) */}
+                                  {(statusLower === 'accepted' || statusLower === 'assigned') && (
                                     <button
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        handleUpdateStatus(job.id, 'en_route');
+                                        startActiveBookingJourney(job.id);
                                       }}
                                       className="px-4 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs flex items-center gap-1.5"
                                     >
@@ -647,13 +764,13 @@ export const ProviderPortalView: React.FC = () => {
                                     </button>
                                   )}
 
-                                  {/* Stage 3: en_route -> Arrived */}
-                                  {job.status === 'en_route' && (
+                                  {/* Stage 3: enroute / en_route / on_the_way -> Arrived */}
+                                  {(statusLower === 'enroute' || statusLower === 'en_route' || statusLower === 'on_the_way') && (
                                     <button
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        handleUpdateStatus(job.id, 'arrived');
+                                        markActiveBookingArrived(job.id);
                                       }}
                                       className="px-4 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-xs flex items-center gap-1.5"
                                     >

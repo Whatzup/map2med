@@ -2,12 +2,17 @@ export interface FlowServiceItem {
   id: string;
   title: string;
   subtitle: string;
+  laymanTitle?: string;
+  laymanSubtitle?: string;
+  consumerGroupTitle?: string;
+  searchSynonyms?: string;
   price: number;
   unit: string;
-  category: 'injections' | 'wound' | 'vitals' | 'lab' | 'physio' | 'elder';
+  category: 'injections' | 'wound' | 'vitals' | 'lab' | 'physio' | 'elder' | 'emergency_consult' | 'clinical_procedures' | 'daily_attendant' | 'recovery_physio' | 'diagnostics_pharmacy' | string;
   imageType: string;
   duration?: string;
   description?: string;
+  includes?: string[];
 }
 
 export interface FlowCartItem {

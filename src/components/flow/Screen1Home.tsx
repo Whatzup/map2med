@@ -11,6 +11,7 @@ import {
   Check,
   Clock,
   HelpCircle,
+  Sparkles,
   Info
 } from 'lucide-react';
 import { HeaderBar } from './HeaderBar';
@@ -61,104 +62,114 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
   activeBooking = null,
   deliveryAddress
 }) => {
-  const { services: dbServices, isLoadingDb, cartItems, addToCart, showToast } = useCareX();
+  const { services: dbServices, categories: dbCategories, isLoadingDb, cartItems, addToCart, showToast } = useCareX();
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState<string>('injections');
+  const [selectedCategory, setSelectedCategory] = useState<string>('clinical_procedures');
   const [expandedServiceId, setExpandedServiceId] = useState<string | null>(null);
 
+  // Dynamic Categories List from DB or Fallback
+  const categoriesList = useMemo(() => {
+    if (dbCategories && dbCategories.length > 0) {
+      return dbCategories.map(c => ({
+        id: c.categoryCode,
+        code: c.categoryCode,
+        name: c.consumerGroupTitle || c.name || c.title,
+        title: c.consumerGroupTitle || c.title,
+        subtitle: c.consumerGroupSubtitle || c.description,
+        iconSlug: c.iconSlug
+      }));
+    }
+    return [
+      { id: 'emergency_consult', code: 'emergency_consult', name: 'Emergency & SOS', title: 'Emergency & Teleconsultation', iconSlug: 'ic_emergency_sos' },
+      { id: 'clinical_procedures', code: 'clinical_procedures', name: 'Nurse Visits', title: 'Nurse Visits & Medical Procedures', iconSlug: 'ic_clinical_proc' },
+      { id: 'daily_attendant', code: 'daily_attendant', name: 'Elder & Daily Care', title: 'Elder Care & Daily Attendant', iconSlug: 'ic_daily_care' },
+      { id: 'recovery_physio', code: 'recovery_physio', name: 'Post-Op & Physio', title: 'Post-Surgery Recovery & Rehab', iconSlug: 'ic_recovery_physio' },
+      { id: 'diagnostics_pharmacy', code: 'diagnostics_pharmacy', name: 'Lab Tests & Meds', title: 'Lab Tests, Medicines & Hospital Help', iconSlug: 'ic_diagnostics_addons' }
+    ];
+  }, [dbCategories]);
+
   // 3D Category Icon Renderer
-  const renderCategoryIcon = (catId: string) => {
-    switch (catId) {
+  const renderCategoryIcon = (catCode: string) => {
+    switch (catCode) {
+      case 'emergency_consult':
+      case 'ic_emergency_sos':
+        return <InjectionsCategoryIcon size={40} />;
+      case 'clinical_procedures':
+      case 'ic_clinical_proc':
       case 'injections':
-        return <InjectionsCategoryIcon size={42} />;
-      case 'wound':
-        return <WoundCareCategoryIcon size={42} />;
-      case 'vitals':
-        return <VitalsCategoryIcon size={42} />;
-      case 'lab':
-        return <LabTestsCategoryIcon size={42} />;
-      case 'physio':
-        return <PhysioCategoryIcon size={42} />;
+        return <InjectionsCategoryIcon size={40} />;
+      case 'daily_attendant':
+      case 'ic_daily_care':
       case 'elder':
-        return <ElderCareCategoryIcon size={42} />;
+        return <ElderCareCategoryIcon size={40} />;
+      case 'recovery_physio':
+      case 'ic_recovery_physio':
+      case 'physio':
+        return <PhysioCategoryIcon size={40} />;
+      case 'diagnostics_pharmacy':
+      case 'ic_diagnostics_addons':
+      case 'lab':
+        return <LabTestsCategoryIcon size={40} />;
+      case 'wound':
+        return <WoundCareCategoryIcon size={40} />;
+      case 'vitals':
+        return <VitalsCategoryIcon size={40} />;
       default:
-        return <InjectionsCategoryIcon size={42} />;
+        return <InjectionsCategoryIcon size={40} />;
     }
   };
 
-  // Procedure Illustration Renderer using newly attached assets for Physio, Injections & Wound Care
-  const renderProcedureIllustration = (serv: FlowServiceItem, heightSize = 48) => {
-    const cat = serv.category;
-    const title = serv.title.toLowerCase();
-    const id = serv.id.toLowerCase();
+  // Procedure Illustration Renderer
+  const renderProcedureIllustration = (serv?: FlowServiceItem | null, heightSize = 48) => {
+    if (!serv) return <InjectionProcedureIllustration size={heightSize} />;
+    const cat = (serv.category || '').toLowerCase();
+    const title = (serv.title || '').toLowerCase();
+    const id = (serv.id || '').toLowerCase();
 
-    if (cat === 'wound' || title.includes('wound') || title.includes('dressing') || title.includes('suture') || title.includes('ulcer') || title.includes('debridement')) {
-      return <WoundCareProcedureIllustration size={heightSize} />;
+    if (cat === 'recovery_physio' || cat === 'physio' || title.includes('physio') || title.includes('rehab')) {
+      return <PhysioIllustration size={heightSize} />;
     }
-    if (id.includes('iv') || title.includes('iv') || title.includes('drip') || serv.imageType === 'iv-drip') {
-      return <IVDripProcedureIllustration size={heightSize} />;
-    }
-    if (title.includes('vaccin') || serv.imageType === 'vaccine') {
-      return <VaccineProcedureIllustration size={heightSize} />;
-    }
-    if (id.includes('im') || title.includes('im ') || title.includes('dose')) {
-      return <IMIProcedureIllustration size={heightSize} />;
-    }
-    if (cat === 'lab' || title.includes('lab') || title.includes('blood') || title.includes('cbc')) {
+    if (cat === 'diagnostics_pharmacy' || cat === 'lab' || title.includes('lab') || title.includes('blood') || title.includes('cbc') || title.includes('sample')) {
       return <BloodSampleIllustration size={heightSize} />;
     }
-    if (cat === 'physio' || title.includes('physio') || title.includes('rehab')) {
-      return <PhysioIllustration size={heightSize} />;
+    if (cat === 'wound' || title.includes('wound') || title.includes('dressing') || title.includes('stitches') || title.includes('suture') || title.includes('ulcer') || title.includes('debridement')) {
+      return <WoundCareProcedureIllustration size={heightSize} />;
+    }
+    if (id.includes('iv') || title.includes('iv') || title.includes('drip') || title.includes('saline')) {
+      return <IVDripProcedureIllustration size={heightSize} />;
+    }
+    if (title.includes('vaccin') || title.includes('dose')) {
+      return <VaccineProcedureIllustration size={heightSize} />;
+    }
+    if (id.includes('im') || title.includes('im ') || title.includes('injection')) {
+      return <IMIProcedureIllustration size={heightSize} />;
     }
     return <InjectionProcedureIllustration size={heightSize} />;
   };
 
   // Convert DB services into FlowServiceItems
   const catalogList: FlowServiceItem[] = useMemo(() => {
-    const getServiceCategory = (s: any): FlowServiceItem['category'] => {
-      const cat = (s.category || '').toLowerCase();
-      const name = (s.name || s.title || '').toLowerCase();
-      const sub = (s.subCategory || '').toLowerCase();
-      const id = (s.id || '').toLowerCase();
-
-      if (cat === 'lab_tests' || cat === 'lab' || cat.includes('lab') || name.includes('blood') || name.includes('lab') || id.includes('lab') || name.includes('cbc')) {
-        return 'lab';
-      }
-      if (cat === 'physiotherapy' || cat === 'physio' || cat.includes('physio') || name.includes('physio') || name.includes('rehab') || sub.includes('rehab') || name.includes('ortho')) {
-        return 'physio';
-      }
-      if (cat === 'wound_care' || cat === 'wound' || cat.includes('wound') || name.includes('wound') || name.includes('dressing') || name.includes('suture') || name.includes('debridement') || name.includes('ulcer') || name.includes('sore') || sub.includes('wound')) {
-        return 'wound';
-      }
-      if (cat === 'elder_care' || cat === 'elder' || cat.includes('elder') || name.includes('elder') || name.includes('hygiene') || name.includes('sponge') || name.includes('bedside sitting') || name.includes('feeding assistance') || name.includes('mobility assistance')) {
-        return 'elder';
-      }
-      if (cat.includes('injection') || cat.includes('drip') || sub.includes('injection') || sub.includes('iv care') || id.includes('iv') || id.includes('inj') || name.includes('injection') || name.includes('drip') || name.includes('vaccin')) {
-        return 'injections';
-      }
-      if (cat === 'basic_nursing' || cat === 'vitals' || cat.includes('vital') || name.includes('vital') || name.includes('ecg') || name.includes('catheter') || name.includes('nebuliz') || name.includes('oxygen') || name.includes('suction') || name.includes('ryles') || name.includes('reminders') || name.includes('observation')) {
-        return 'vitals';
-      }
-      return 'injections';
-    };
-
     if (dbServices && dbServices.length > 0) {
       return dbServices.map(s => ({
         id: s.id,
-        title: s.name,
-        subtitle: s.subCategory || s.description?.slice(0, 40) || 'Home Visit Care',
+        title: s.laymanTitle || s.name || 'Healthcare Service',
+        subtitle: s.laymanSubtitle || s.subCategoryName || 'Home Visit Care',
+        laymanTitle: s.laymanTitle,
+        laymanSubtitle: s.laymanSubtitle,
+        consumerGroupTitle: s.consumerGroupTitle,
+        searchSynonyms: s.searchSynonyms,
         price: s.price,
         unit: s.baseAmountLabel?.replace('per ', '') || 'visit',
-        category: getServiceCategory(s),
+        category: s.categoryCode || s.category || 'clinical_procedures',
         imageType: s.id.includes('iv')
           ? 'iv-drip'
           : s.id.includes('vac')
           ? 'vaccine'
           : s.id.includes('im')
           ? 'im-injection'
-          : s.id.includes('blood') || s.id.includes('lab')
+          : s.id.includes('blood') || s.id.includes('lab') || s.categoryCode === 'diagnostics_pharmacy'
           ? 'blood-test'
-          : s.id.includes('physio')
+          : s.id.includes('physio') || s.categoryCode === 'recovery_physio'
           ? 'physio'
           : 'injection',
         duration: s.duration || '30 mins',
@@ -177,23 +188,34 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
         (s) =>
           s.title.toLowerCase().includes(q) ||
           s.subtitle.toLowerCase().includes(q) ||
+          (s.laymanTitle && s.laymanTitle.toLowerCase().includes(q)) ||
+          (s.laymanSubtitle && s.laymanSubtitle.toLowerCase().includes(q)) ||
+          (s.searchSynonyms && s.searchSynonyms.toLowerCase().includes(q)) ||
+          (s.consumerGroupTitle && s.consumerGroupTitle.toLowerCase().includes(q)) ||
           (s.description && s.description.toLowerCase().includes(q))
       );
     }
-    return catalogList.filter((s) => s.category === selectedCategory);
+    return catalogList.filter((s) => s.category === selectedCategory || (selectedCategory === 'clinical_procedures' && s.category === 'injections'));
   }, [catalogList, searchQuery, selectedCategory]);
 
-  const activeCategoryName = POPULAR_CATEGORIES.find((c) => c.id === selectedCategory)?.name || 'Injections';
+  const activeCategoryObj = categoriesList.find((c) => c.id === selectedCategory || c.code === selectedCategory);
+  const activeCategoryName = activeCategoryObj?.title || activeCategoryObj?.name || 'Care Services';
 
   const handleTrackBookingClick = () => {
-    if (activeBooking?.status === 'in_progress' || activeBooking?.status === 'service_started') {
+    const s = (activeBooking?.status || '').toLowerCase();
+    if (s === 'in_progress' || s === 'service_started' || s === 'awaiting_completion_confirmation') {
       onNavigateToTracking?.(5);
+    } else if (['requested', 'searching', 'assigning', 'awaiting_provider_approval', 'reassigning', 'provider_cancelled', 'pending', 'no_provider_available'].includes(s)) {
+      onNavigateToTracking?.(3);
     } else {
       onNavigateToTracking?.(4);
     }
   };
 
   const totalCartCount = cartItems.reduce((acc, i) => acc + i.quantity, 0);
+  const activeStatusLower = (activeBooking?.status || '').toLowerCase();
+  const isBannerPreAcceptance = ['requested', 'searching', 'assigning', 'awaiting_provider_approval', 'reassigning', 'provider_cancelled', 'pending', 'no_provider_available'].includes(activeStatusLower);
+  const isBannerExhausted = activeStatusLower === 'no_provider_available';
 
   return (
     <div className="flex-1 flex flex-col bg-[#f8faf9] text-slate-800 text-left relative min-h-screen">
@@ -207,8 +229,12 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
       {/* Scrollable Content */}
       <div className="flex-1 overflow-y-auto px-3 py-2 space-y-2.5 scrollbar-thin pb-24">
         {/* Active Visit Banner ONLY IF active booking exists */}
-        {hasActiveBooking && activeBooking && !['completed', 'cancelled'].includes(activeBooking.status) ? (
-          <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#064e3b] via-[#065f46] to-[#047857] text-white p-3 shadow-lg border border-emerald-800 animate-in fade-in duration-200">
+        {hasActiveBooking && activeBooking && !['completed', 'cancelled'].includes(activeStatusLower) ? (
+          <div className={`relative overflow-hidden rounded-2xl text-white p-3 shadow-lg border animate-in fade-in duration-200 ${
+            isBannerExhausted
+              ? 'bg-gradient-to-r from-amber-800 via-amber-900 to-rose-900 border-amber-600'
+              : 'bg-gradient-to-r from-[#064e3b] via-[#065f46] to-[#047857] border-emerald-800'
+          }`}>
             <div className="relative z-10 pr-28">
               <span className="text-[9.5px] tracking-wider text-emerald-200/90 font-mono font-medium uppercase block">
                 REF #{activeBooking.id.replace(/^booking-/, '')}
@@ -216,23 +242,36 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
 
               <div className="flex items-center gap-1 mt-0.5">
                 <h2 className="text-xs font-extrabold tracking-tight">
-                  Visit Confirmed
+                  {isBannerExhausted
+                    ? 'No Providers Available'
+                    : isBannerPreAcceptance
+                    ? 'Confirming Care Provider...'
+                    : 'Visit Confirmed'}
                 </h2>
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 fill-emerald-300/30" />
               </div>
 
               <p className="text-[10px] text-emerald-100 font-medium mt-0.5 truncate max-w-[190px]">
-                {activeBooking.providerName || 'Care Specialist'} •{' '}
-                {activeBooking.status === 'in_progress' || activeBooking.status === 'service_started'
-                  ? 'Care Underway'
-                  : 'On the way'}
+                {isBannerExhausted
+                  ? 'All specialists busy • Tap to retry dispatch'
+                  : isBannerPreAcceptance
+                  ? (activeBooking.statusMessage || 'Finding and confirming your care provider...')
+                  : `${activeBooking.providerName || 'Care Specialist'} • ${
+                      activeStatusLower === 'in_progress' || activeStatusLower === 'service_started'
+                        ? 'Care Underway'
+                        : activeStatusLower === 'accepted' || activeStatusLower === 'assigned'
+                        ? 'Confirmed & Preparing'
+                        : activeStatusLower === 'arrived' || activeStatusLower === 'arriving'
+                        ? 'Arrived at Doorstep'
+                        : 'On the way'
+                    }`}
               </p>
 
               <button
                 onClick={handleTrackBookingClick}
                 className="mt-2 inline-flex items-center gap-1 bg-white hover:bg-emerald-50 text-emerald-900 text-[9.5px] font-bold px-2.5 py-1 rounded-full shadow-xs transition-all active:scale-95 cursor-pointer"
               >
-                <span>Track Visit</span>
+                <span>{isBannerExhausted ? 'Retry Dispatch' : isBannerPreAcceptance ? 'View Dispatch Status' : 'Track Visit'}</span>
                 <ChevronRight className="w-3 h-3 text-emerald-900" />
               </button>
             </div>
@@ -248,6 +287,31 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
             </div>
           </div>
         ) : null}
+
+        {/* Promotional Green Tile Above Search Bar (App Intro Banner) */}
+        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#022c22] via-[#064e3b] to-[#047857] text-white p-3 shadow-md border border-emerald-700/80 animate-in fade-in duration-300 select-none">
+          <div className="flex items-center justify-between gap-2 relative z-10">
+            <div className="space-y-0.5 max-w-[72%]">
+              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-[8.5px] font-bold tracking-wide uppercase">
+                <Sparkles className="w-2.5 h-2.5 text-emerald-300 animate-pulse shrink-0" />
+                <span>India's #1 On-Demand Healthcare</span>
+              </div>
+              <h2 className="text-[11.5px] font-black tracking-tight text-white leading-snug">
+                India's Trusted On-Demand Clinical Care at Home
+              </h2>
+              <p className="text-[9.5px] text-emerald-100/90 font-medium leading-tight">
+                Verified RNs &amp; Paramedics at Your Doorstep in <span className="font-extrabold text-emerald-300">18 Mins</span>. Single-use sterile kits.
+              </p>
+            </div>
+
+            {/* Animated Medical Badge/Emblem */}
+            <div className="w-11 h-11 rounded-2xl bg-emerald-900/70 border border-emerald-400/30 flex items-center justify-center shrink-0 shadow-inner relative overflow-hidden">
+              <div className="absolute inset-0 bg-emerald-400/20 rounded-2xl animate-ping opacity-25"></div>
+              <ShieldCheck className="w-6 h-6 text-emerald-300 drop-shadow-xs relative z-10" />
+            </div>
+          </div>
+          <div className="absolute -right-4 -bottom-6 w-20 h-20 rounded-full bg-emerald-400/10 blur-xl pointer-events-none"></div>
+        </div>
 
         {/* Search Bar */}
         <div className="relative flex items-center">
@@ -282,28 +346,29 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
             <h3 className="text-xs font-extrabold text-slate-900 tracking-tight">What do you need today?</h3>
           </div>
 
-          <div className="grid grid-cols-6 gap-1">
-            {POPULAR_CATEGORIES.map((cat) => {
-              const isSelected = selectedCategory === cat.id && !searchQuery;
+          <div className="grid grid-cols-5 gap-1.5">
+            {categoriesList.map((cat) => {
+              const catCode = cat.code || cat.id;
+              const isSelected = selectedCategory === catCode && !searchQuery;
               return (
                 <button
-                  key={cat.id}
+                  key={catCode}
                   onClick={() => {
-                    setSelectedCategory(cat.id);
+                    setSelectedCategory(catCode);
                     setSearchQuery('');
                   }}
-                  className={`flex flex-col items-center p-0.5 rounded-2xl transition-all border cursor-pointer overflow-visible ${
+                  className={`flex flex-col items-center p-1 rounded-2xl transition-all border cursor-pointer overflow-visible ${
                     isSelected
                       ? 'bg-emerald-50/90 border-2 border-emerald-600 shadow-xs ring-2 ring-emerald-500/20 scale-102'
                       : 'bg-white border-slate-200/80 hover:border-slate-300 shadow-2xs hover:scale-101'
                   }`}
-                  title={cat.name}
+                  title={cat.title || cat.name}
                 >
                   <div className="flex items-center justify-center mb-0.5">
-                    {renderCategoryIcon(cat.id)}
+                    {renderCategoryIcon(cat.iconSlug || catCode)}
                   </div>
                   <span
-                    className={`text-[9px] leading-tight text-center break-words w-full px-0.5 ${
+                    className={`text-[8.5px] leading-tight text-center break-words w-full px-0.5 ${
                       isSelected ? 'font-black text-emerald-950' : 'font-bold text-slate-700'
                     }`}
                   >

@@ -1,7 +1,11 @@
 export type ServiceCategory = 
   | 'all'
-  | 'basic_nursing'
+  | 'emergency_consult'
   | 'clinical_procedures'
+  | 'daily_attendant'
+  | 'recovery_physio'
+  | 'diagnostics_pharmacy'
+  | 'basic_nursing'
   | 'post_hospital_recovery'
   | 'elderly_care'
   | 'rehab_support'
@@ -12,15 +16,52 @@ export type ServiceCategory =
   | 'doctor' 
   | 'physiotherapy' 
   | 'diagnostics' 
-  | 'equipment_mothercare';
+  | 'equipment_mothercare'
+  | string;
 
 export type ServiceType = 'Home Visit' | 'Clinic Visit' | 'Teleconsult';
+
+export interface ServiceCategoryGroup {
+  id: number | string;
+  categoryCode: string;
+  subCategoryName: string;
+  consumerGroupTitle: string;
+  consumerGroupSubtitle?: string;
+  iconSlug?: string;
+  name: string;
+  title: string;
+  description?: string;
+}
+
+export interface CareDurationPlan {
+  id: string;
+  durationName: string;
+  laymanLabel: string;
+  useCaseBadge: string;
+  pricingMode: 'base_price' | 'flat_surcharge' | 'percentage_discount';
+  surchargeInr: number;
+  discountPct: number;
+  billingDaysMultiplier: number;
+  sortOrder: number;
+  isActive: boolean;
+}
 
 export interface ServiceItem {
   id: string;
   name: string;
+  laymanTitle?: string;
+  laymanSubtitle?: string;
+  title?: string;
+  subtitle?: string;
   category: ServiceCategory;
+  categoryCode?: string;
+  categoryId?: number;
   subCategory?: string;
+  subCategoryName?: string;
+  consumerGroupTitle?: string;
+  consumerGroupSubtitle?: string;
+  iconSlug?: string;
+  searchSynonyms?: string;
   price: number;
   baseAmountLabel: string; // e.g. "per visit", "per session", "per 4-hr shift"
   duration: string;
@@ -29,6 +70,7 @@ export interface ServiceItem {
   includes: string[];
   popular?: boolean;
   requiresPrescription?: boolean;
+  isPriceOnRequest?: boolean;
   priority?: string;
   iconName?: string;
   requiredSkills?: string[];
@@ -52,6 +94,10 @@ export interface MultiServiceCart {
 }
 
 export type BookingStatus = 
+  | 'requested'
+  | 'accepted'
+  | 'enroute'
+  | 'no_provider_available'
   | 'confirmed'
   | 'searching'
   | 'assigning'
@@ -110,11 +156,22 @@ export interface Booking {
   discount: number;
   totalAmount: number;
   paymentMethod: PaymentMethod;
-  paymentStatus: 'paid' | 'pending' | 'insurance_claim_filed';
-  providerId?: string;
-  providerName?: string;
-  providerPhone?: string;
-  providerRating?: number;
+  paymentStatus: 'paid' | 'pending' | 'refunded' | 'insurance_claim_filed';
+  cancelledBy?: string | null;
+  cancelledAt?: string | null;
+  cancelReason?: string | null;
+  providerId?: string | null;
+  providerName?: string | null;
+  providerPhone?: string | null;
+  providerTitle?: string | null;
+  providerAvatar?: string | null;
+  providerRating?: number | null;
+  providerExperienceYears?: number | null;
+  providerSkills?: string[];
+  providerQualifications?: string | null;
+  maskedCallEnabled?: boolean;
+  statusMessage?: string;
+  requestExpiresAt?: string | null;
   medicalNotes?: string;
   intakeIntent?: string;
   careDuration?: string;
@@ -124,14 +181,15 @@ export interface Booking {
   liftAvailability?: string;
   landmark?: string;
   emergencyContactPhone?: string;
-  otpCode?: string;
-  startServiceOtp?: string;
+  otpCode?: string | null;
+  startServiceOtp?: string | null;
   isCompletedByProvider?: boolean;
   completedByProviderAt?: string;
   isCompletedByPatient?: boolean;
   completedByPatientAt?: string;
   serviceStartedAt?: string;
   currentEtaMinutes?: number;
+  assignmentMode?: 'AUTO' | 'MANUAL';
   approvalStatus?: 'pending' | 'approved' | 'rejected';
   bookingItems?: BookingItemRecord[];
   progressChecklist?: {
@@ -195,6 +253,9 @@ export interface HealthcareProvider {
   documents: ProviderDocument[];
   pendingPayout: number;
   totalEarningsMonth: number;
+  skills?: string[];
+  matchedSkills?: string[];
+  matchScore?: number;
 }
 
 export interface PatientDemandPoint {
@@ -256,3 +317,11 @@ export interface AppNotification {
   bookingId?: string;
 }
 
+export interface SavedAddress {
+  id: string;
+  label: 'HOME' | 'WORK' | 'OTHER' | string;
+  address: string;
+  fullAddress?: string;
+  landmark?: string;
+  isDefault?: boolean;
+}

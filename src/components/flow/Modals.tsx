@@ -491,7 +491,48 @@ export const SpecialistDetailsModal: React.FC<{
   const { activeBooking, providers } = useCareX();
   if (!isOpen) return null;
 
-  const name = activeBooking?.providerName || providers[0]?.name || 'Care Specialist';
+  const preAcceptanceStatuses = [
+    'requested',
+    'searching',
+    'assigning',
+    'awaiting_provider_approval',
+    'reassigning',
+    'provider_cancelled',
+    'pending',
+    'no_provider_available'
+  ];
+  const isPreAcceptance = Boolean(
+    activeBooking && preAcceptanceStatuses.includes((activeBooking.status || '').toLowerCase())
+  );
+
+  if (isPreAcceptance || !activeBooking?.providerId) {
+    return (
+      <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3">
+        <div className="w-full max-w-sm bg-white rounded-3xl shadow-2xl p-5 flex flex-col text-left border border-slate-200 animate-in zoom-in-95 duration-200">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <h3 className="text-sm font-bold text-slate-900">Care Dispatch Status</h3>
+            <button onClick={onClose} className="p-1 text-slate-400 hover:text-slate-600 rounded-full cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="py-5 text-center space-y-2">
+            <p className="text-xs font-bold text-slate-900">Finding and confirming your care provider...</p>
+            <p className="text-[11px] text-slate-500">
+              Clinician identity, qualifications, and masked call controls unlock automatically as soon as your practitioner accepts.
+            </p>
+          </div>
+          <button onClick={onClose} className="w-full py-2.5 bg-[#084d3e] text-white text-xs font-bold rounded-xl cursor-pointer">
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const matchedProv = providers.find(p => p.id === activeBooking.providerId);
+  const name = activeBooking.providerName || matchedProv?.name || 'Care Specialist';
+  const title = activeBooking.providerTitle || matchedProv?.title || 'Registered Nurse • Certified Practitioner';
+  const expYears = activeBooking.providerExperienceYears || matchedProv?.experienceYears || 5;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3">
@@ -510,8 +551,8 @@ export const SpecialistDetailsModal: React.FC<{
             </div>
             <div>
               <h4 className="text-sm font-bold text-slate-900">{name}</h4>
-              <p className="text-xs text-emerald-800 font-medium">Registered Nurse • Certified Practitioner</p>
-              <p className="text-[10px] text-slate-500 mt-0.5">5+ Years Clinical Experience • Verified Credentials</p>
+              <p className="text-xs text-emerald-800 font-medium">{title}</p>
+              <p className="text-[10px] text-slate-500 mt-0.5">{expYears}+ Years Clinical Experience • Verified Credentials</p>
             </div>
           </div>
 
@@ -527,7 +568,7 @@ export const SpecialistDetailsModal: React.FC<{
             onClick={() => { onClose(); onCall?.(); }}
             className="flex-1 py-2.5 bg-emerald-50 text-emerald-900 border border-emerald-200 text-xs font-bold rounded-xl cursor-pointer"
           >
-            Call Specialist
+            {activeBooking.maskedCallEnabled ? 'Masked Call' : 'Call Specialist'}
           </button>
           <button
             onClick={() => { onClose(); onChat?.(); }}

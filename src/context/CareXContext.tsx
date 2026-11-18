@@ -1,7 +1,9 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { 
   UserRole, 
   ServiceItem, 
+  ServiceCategoryGroup,
+  CareDurationPlan,
   HealthcareProvider, 
   Booking, 
   BookingStatus, 
@@ -10,11 +12,11 @@ import {
   PatientUser,
   AppNotification
 } from '../types/carex';
-import { INITIAL_PATIENT } from '../data/mockData';
+import { INITIAL_PATIENT, INITIAL_PROVIDERS, INITIAL_BOOKINGS } from '../data/mockData';
 import { calculateAgeFromDob, getDisplayAge } from '../lib/dateUtils';
 import { ActiveBookingGuardModal } from '../components/modals/ActiveBookingGuardModal';
 import { FlowCartItem, FlowServiceItem, FlowSpecialist, ScreenId } from '../types/flowTypes';
-import { INITIAL_CART_ITEMS, ASSIGNED_SPECIALIST, ADDRESSES } from '../data/flowMockData';
+import { INITIAL_CART_ITEMS, ASSIGNED_SPECIALIST, ADDRESSES, ALL_SERVICES_CATALOG } from '../data/flowMockData';
 
 export type NavigationTab = 
   | 'home' 
@@ -49,11 +51,13 @@ export interface SavedAddress {
   id: string;
   label: string;
   address: string;
+  fullAddress?: string;
   landmark?: string;
   isDefault?: boolean;
 }
 
 export const ACTIVE_BOOKING_STATUSES = [
+  'requested',
   'pending',
   'confirmed',
   'searching',
@@ -61,8 +65,11 @@ export const ACTIVE_BOOKING_STATUSES = [
   'awaiting_provider_approval',
   'reassigning',
   'provider_cancelled',
+  'no_provider_available',
   'scheduled',
+  'accepted',
   'assigned',
+  'enroute',
   'on_the_way',
   'en_route',
   'arriving',
@@ -79,6 +86,8 @@ interface CareXContextType {
   activeTab: NavigationTab;
   setActiveTab: (tab: NavigationTab) => void;
   services: ServiceItem[];
+  categories: ServiceCategoryGroup[];
+  careDurationPlans: CareDurationPlan[];
   providers: HealthcareProvider[];
   bookings: Booking[];
   patientUser: PatientUser;
@@ -219,6 +228,15 @@ interface CareXContextType {
   completeBookingByProvider: (bookingId?: string) => Promise<any>;
   completeBookingByPatient: (bookingId?: string) => Promise<any>;
   providerCancelActiveBooking: (bookingId?: string, reason?: string) => Promise<any>;
+
+  // Dual-Mode Provider Assignment & 20-Second Request Lifecycle API
+  fetchEligibleProviders: (serviceIds?: string[], patientLat?: number, patientLng?: number, bookingId?: string) => Promise<any[]>;
+  sendBookingRequestToProvider: (bookingId: string, providerId: string) => Promise<any>;
+  checkBookingRequestStatus: (bookingId: string) => Promise<any>;
+  respondToBookingRequest: (requestId: string, action: 'ACCEPT' | 'DECLINE', providerId?: string) => Promise<any>;
+  switchToAutoAssign: (bookingId: string) => Promise<any>;
+  retryBookingDispatch: (bookingId: string) => Promise<any>;
+  fetchIncomingRequestsForProvider: (providerId: string) => Promise<any[]>;
 }
 
 const CareXContext = createContext<CareXContextType | undefined>(undefined);
@@ -238,6 +256,8 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const parsed = Number(saved);
     return (parsed >= 1 && parsed <= 5 ? parsed : 1) as ScreenId;
   });
+  const lastCancelTimestampRef = useRef<number>(0);
+  const isCancellingRef = useRef<boolean>(false);
 
   const setFlowCurrentScreen = useCallback((s: ScreenId) => {
     setFlowCurrentScreenState(s);
@@ -276,9 +296,26 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   // Loaded directly from Hostinger MySQL database
-  const [services, setServices] = useState<ServiceItem[]>([]);
-  const [providers, setProviders] = useState<HealthcareProvider[]>([]);
-  const [bookings, setBookings] = useState<Booking[]>([]);
+  const [services, setServices] = useState<ServiceItem[]>(() => ALL_SERVICES_CATALOG as any[]);
+  const [categories, setCategories] = useState<ServiceCategoryGroup[]>([]);
+  const [careDurationPlans, setCareDurationPlans] = useState<CareDurationPlan[]>([]);
+  const [providers, setProviders] = useState<HealthcareProvider[]>(() => INITIAL_PROVIDERS);
+  const [bookings, setBookings] = useState<Booking[]>(() => {
+    const saved = localStorage.getItem('carex_user_bookings');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      } catch {}
+    }
+    return INITIAL_BOOKINGS;
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('carex_user_bookings', JSON.stringify(bookings));
+    } catch {}
+  }, [bookings]);
   const [dbStats, setDbStats] = useState<DbStats | null>(null);
   const [isLoadingDb, setIsLoadingDb] = useState<boolean>(true);
 
@@ -347,6 +384,8 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       localStorage.setItem('carex_is_logged_in', 'true');
     } else {
       localStorage.removeItem('carex_is_logged_in');
+      localStorage.removeItem('carex_patient_user');
+      setPatientUserState(INITIAL_PATIENT);
     }
   };
 
@@ -387,10 +426,15 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     if (isLoggedIn && patientUser?.id) {
       fetchUserAddresses(patientUser.id);
-    } else if (!isLoggedIn) {
-      setSavedAddresses([]);
-      setSelectedAddressState(null);
-      setDeliveryAddressState('');
+    } else {
+      const defaultAddrs: SavedAddress[] = [
+        { id: 'addr-01', label: 'HOME', address: 'BIS DLF Phase 5, Gurugram', fullAddress: 'BIS DLF Phase 5, Gurugram', isDefault: true },
+        { id: 'addr-02', label: 'WORK', address: 'Cyber City Tower 4B, Sector 24, Gurugram', fullAddress: 'Cyber City Tower 4B, Sector 24, Gurugram', isDefault: false },
+        { id: 'addr-03', label: 'OTHER', address: 'Golf Course Road, Sector 54, Gurugram', fullAddress: 'Golf Course Road, Sector 54, Gurugram', isDefault: false }
+      ];
+      setSavedAddresses(defaultAddrs);
+      setSelectedAddressState(defaultAddrs[0]);
+      setDeliveryAddressState(defaultAddrs[0].address);
     }
   }, [isLoggedIn, patientUser?.id, fetchUserAddresses]);
 
@@ -575,21 +619,66 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const refreshData = useCallback(async () => {
     try {
       const ts = Date.now();
-      const [srvRes, provRes, bookRes, statsRes] = await Promise.allSettled([
+      const [srvRes, provRes, bookRes, profileRes, statsRes, catRes, durRes] = await Promise.allSettled([
         fetch(`/api/services?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : []),
         fetch(`/api/providers?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : []),
         fetch(`/api/bookings?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : []),
+        fetch(`/api/patient/profile?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null),
         fetch(`/api/stats?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null),
+        fetch(`/api/v1/categories?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : []),
+        fetch(`/api/v1/care-durations?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : []),
       ]);
 
-      if (srvRes.status === 'fulfilled' && Array.isArray(srvRes.value)) {
-        setServices(srvRes.value);
+      if (catRes.status === 'fulfilled' && Array.isArray(catRes.value) && catRes.value.length > 0) {
+        setCategories(catRes.value);
       }
-      if (provRes.status === 'fulfilled' && Array.isArray(provRes.value)) {
+      if (durRes.status === 'fulfilled' && Array.isArray(durRes.value) && durRes.value.length > 0) {
+        setCareDurationPlans(durRes.value);
+      }
+
+      if (srvRes.status === 'fulfilled' && Array.isArray(srvRes.value) && srvRes.value.length > 0) {
+        const mappedServices = srvRes.value.map((s: any) => ({
+          ...s,
+          title: s.laymanTitle || s.title || s.name || 'Healthcare Service',
+          subtitle: s.laymanSubtitle || s.subtitle || s.subCategoryName || 'Home Visit',
+          name: s.name || s.title || 'Healthcare Service',
+          price: Number(s.price || 0)
+        }));
+        setServices(mappedServices);
+      } else {
+        setServices(ALL_SERVICES_CATALOG as any[]);
+      }
+
+      if (profileRes.status === 'fulfilled' && profileRes.value && typeof profileRes.value === 'object' && profileRes.value.name) {
+        const p = profileRes.value;
+        setPatientUserState(prev => ({
+          ...prev,
+          name: p.name || prev.name,
+          email: p.email || prev.email,
+          phone: p.phone || prev.phone,
+          address: p.address || prev.address,
+          landmark: p.landmark || prev.landmark,
+          age: p.age || prev.age,
+          gender: p.gender || prev.gender,
+          dateOfBirth: p.dateOfBirth || prev.dateOfBirth,
+          bloodGroup: p.bloodGroup || prev.bloodGroup,
+          allergies: p.allergies || prev.allergies,
+          medicalHistory: p.medicalHistory || prev.medicalHistory,
+          insuranceProvider: p.insuranceProvider || prev.insuranceProvider,
+          insurancePolicyNumber: p.insurancePolicyNumber || prev.insurancePolicyNumber,
+          emergencyContact: p.emergencyContact || prev.emergencyContact
+        }));
+      }
+
+      if (provRes.status === 'fulfilled' && Array.isArray(provRes.value) && provRes.value.length > 0) {
         setProviders(provRes.value);
       }
       if (bookRes.status === 'fulfilled' && Array.isArray(bookRes.value)) {
-        setBookings(bookRes.value.filter((b: any) => Boolean(b && typeof b === 'object' && b.id && b.status)));
+        const validBookings = bookRes.value.filter((b: any) => Boolean(b && typeof b === 'object' && b.id && b.status));
+        setBookings(validBookings);
+        try {
+          localStorage.setItem('carex_user_bookings', JSON.stringify(validBookings));
+        } catch {}
       }
       if (statsRes.status === 'fulfilled' && statsRes.value) {
         setDbStats(statsRes.value);
@@ -723,18 +812,31 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Continuous background auto-sync: Automatically updates patient & provider view when either clicks an action
   useEffect(() => {
     const pollTimer = setInterval(async () => {
+      if (isCancellingRef.current || Date.now() - lastCancelTimestampRef.current < 2500) {
+        return;
+      }
       try {
         const res = await fetch(`/api/bookings?_t=${Date.now()}`, { cache: 'no-store' });
+        if (isCancellingRef.current || Date.now() - lastCancelTimestampRef.current < 2500) {
+          return;
+        }
         if (res.ok) {
           const fresh = await res.json();
           if (Array.isArray(fresh)) {
             const safeFresh = fresh.filter((b: any) => Boolean(b && typeof b === 'object' && b.id && b.status));
             setBookings(prev => {
-              // Accurate ID-based comparison so order differences do not cause false changes
+              // Accurate ID-based comparison so status, provider, and item changes propagate reliably
               const changed = prev.length !== safeFresh.length || 
                 safeFresh.some(fb => {
                   const match = prev.find(pb => pb && pb.id === fb.id);
-                  return !match || match.status !== fb.status;
+                  return !match ||
+                    match.status !== fb.status ||
+                    match.providerId !== fb.providerId ||
+                    match.providerName !== fb.providerName ||
+                    match.maskedCallEnabled !== fb.maskedCallEnabled ||
+                    match.statusMessage !== fb.statusMessage ||
+                    match.requestExpiresAt !== fb.requestExpiresAt ||
+                    JSON.stringify(match.bookingItems || []) !== JSON.stringify(fb.bookingItems || []);
                 });
               return changed ? safeFresh : prev;
             });
@@ -1021,7 +1123,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
       await refreshData();
     } catch (err) {
-      console.warn('PostgreSQL doc sync warning:', err);
+      console.warn('Hostinger MySQL doc sync warning:', err);
     }
 
     showToast('Document Uploaded', `"${fileName}" submitted for Medical Board audit and approval.`, 'info');
@@ -1052,6 +1154,13 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const hasActiveBooking = !!activeBooking;
   const [isActiveBookingGuardModalOpen, setIsActiveBookingGuardModalOpen] = useState(false);
+
+  // Ensure cancelled/completed visits never trap the Home tab on stale Screen 3/4/5 after reload
+  useEffect(() => {
+    if (!isLoadingDb && !hasActiveBooking && activeTab === 'home' && flowCurrentScreen >= 3) {
+      setFlowCurrentScreen(1);
+    }
+  }, [isLoadingDb, hasActiveBooking, activeTab, flowCurrentScreen, setFlowCurrentScreen]);
 
   const openActiveBookingGuardModal = useCallback(() => {
     setIsActiveBookingGuardModalOpen(true);
@@ -1266,7 +1375,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         refreshData();
         broadcastSyncEvent({ type: 'REFRESH_ALL' });
       })
-      .catch(err => console.error('PostgreSQL booking save error:', err));
+      .catch(err => console.error('Hostinger MySQL booking save error:', err));
 
     return newBooking;
   };
@@ -1295,6 +1404,10 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
 
     const statusLabels: Record<BookingStatus, string> = {
+      requested: 'Finding & Confirming Care Provider ⏳',
+      accepted: 'Care Specialist Confirmed ✓',
+      enroute: 'Care Specialist En Route 🚗',
+      no_provider_available: 'No Providers Currently Available',
       searching: 'Searching for Specialist',
       reassigning: 'Re-assigning Specialist',
       provider_cancelled: 'Specialist Reassignment Pending',
@@ -1347,52 +1460,106 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
       await refreshData();
     } catch (err) {
-      console.error('PostgreSQL status update error:', err);
+      console.error('Hostinger MySQL status update error:', err);
     }
 
     showToast('Booking Updated', `Booking #${bookingId} is now ${statusLabels[status]}`, 'info');
   };
 
-  // 3. Cancel Booking with full refund confirmation
+  // 3. Cancel Booking inside MySQL transaction with UI reset & conflict handling
   const cancelBooking = async (bookingId: string, reason?: string) => {
-    setBookings(prev => prev.map(b => {
-      if (b.id === bookingId) {
-        return {
-          ...b,
-          status: 'cancelled' as BookingStatus,
-          paymentStatus: 'pending' as const
-        };
-      }
-      return b;
-    }));
+    if (!bookingId) throw new Error('Missing booking ID');
+    if (isCancellingRef.current) return;
+    isCancellingRef.current = true;
+    lastCancelTimestampRef.current = Date.now();
 
     try {
-      await fetch(`/api/bookings/${bookingId}/cancel`, {
+      const res = await fetch(`/api/bookings/${bookingId}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason }),
+        body: JSON.stringify({
+          visit_id: bookingId,
+          bookingId,
+          patient_id: patientUser?.id,
+          patientId: patientUser?.id,
+          reason: reason || 'Cancelled by patient'
+        }),
       });
-      await refreshData();
+
+      const data = await res.json().catch(() => ({}));
+
+      if (!res.ok || data.success === false) {
+        // Edge case: e.g. paramedic verified OTP (in_progress) milliseconds before cancel arrived
+        if (data.booking) {
+          setBookings(prev => {
+            const synced = prev.map(b => b.id === bookingId ? { ...b, ...data.booking } : b);
+            try { localStorage.setItem('carex_user_bookings', JSON.stringify(synced)); } catch {}
+            return synced;
+          });
+        }
+        await refreshData();
+        const actualStatus = (data.currentStatus || data.status || data.booking?.status || '').toLowerCase();
+        if (actualStatus === 'in_progress' || actualStatus === 'service_started') {
+          setFlowCurrentScreen(5);
+          setActiveTabState('orders');
+        }
+        throw new Error(data.error || 'Unable to cancel this visit.');
+      }
+
+      const updatedBooking = data.booking || { id: bookingId, status: 'cancelled' as BookingStatus };
+
+      // Clear/invalidate active visit in state & localStorage immediately
+      setBookings(prev => {
+        const nextList = prev.map(b => {
+          if (b.id === bookingId) {
+            return {
+              ...b,
+              ...updatedBooking,
+              status: 'cancelled' as BookingStatus,
+              paymentStatus: (updatedBooking.paymentStatus || (b.paymentStatus === 'paid' ? 'refunded' : b.paymentStatus)) as Booking['paymentStatus'],
+              cancelledBy: 'patient',
+              cancelledAt: updatedBooking.cancelledAt || new Date().toISOString()
+            };
+          }
+          return b;
+        });
+        try {
+          localStorage.setItem('carex_user_bookings', JSON.stringify(nextList));
+        } catch {}
+        return nextList;
+      });
+
+      if (updatedBooking.providerId) {
+        setProviders(prev => prev.map(p => p.id === updatedBooking.providerId ? { ...p, isAvailable: true } : p));
+      }
+
+      // Reset main screen from Track Visit back to New Booking / Home view
+      try {
+        localStorage.setItem('carex_flow_screen', '1');
+      } catch {}
+      setSelectedServiceForBooking(null);
+      setSelectedServicesForBooking([]);
+      setIsActiveBookingGuardModalOpen(false);
+      setFlowCurrentScreen(1);
+      setActiveTabState('home');
+
       broadcastSyncEvent({
         type: 'BOOKING_STATUS_CHANGED',
         bookingId,
         status: 'cancelled',
       });
-    } catch (err) {
-      console.error('Cancel booking DB error:', err);
-    }
 
-    if (activeBooking?.id === bookingId) {
-      if (flowCurrentScreen === 3 || flowCurrentScreen === 5) {
-        setFlowCurrentScreen(4);
-      }
-    }
+      await refreshData();
 
-    showToast(
-      'Booking Cancelled',
-      `Appointment #${bookingId} has been cancelled. Full refund of paid fees has been initiated to your original payment method.`,
-      'info'
-    );
+      showToast(
+        'Visit Cancelled',
+        `Appointment #${bookingId} has been cancelled. You can book a new visit anytime.`,
+        'info'
+      );
+    } finally {
+      lastCancelTimestampRef.current = Date.now();
+      isCancellingRef.current = false;
+    }
   };
 
   // 4. Reschedule Booking
@@ -1433,7 +1600,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
       await refreshData();
     } catch (err) {
-      console.error('PostgreSQL provider update error:', err);
+      console.error('Hostinger MySQL provider update error:', err);
     }
   };
 
@@ -1594,23 +1761,26 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return null;
     }
 
-    const subTotal = customMeta?.basePrice ?? cartItems.reduce((acc, item) => acc + item.service.price * item.quantity, 0);
+    const subTotal = customMeta?.basePrice ?? customMeta?.customBasePrice ?? cartItems.reduce((acc, item) => acc + item.service.price * item.quantity, 0);
     const convenienceFee = cartItems.length > 0 ? 30 : 0;
-    const totalAmount = customMeta?.totalAmount ?? (subTotal + convenienceFee);
+    const totalAmount = customMeta?.totalAmount ?? customMeta?.customTotalAmount ?? (subTotal + convenienceFee);
 
     const randomSuffix = Math.floor(1000 + Math.random() * 9000);
     const newBookingId = `CX-2026-${randomSuffix}`;
-    const generatedOtp = String(Math.floor(1000 + Math.random() * 9000));
     const primaryService = cartItems[0]?.service;
     const resolvedMethod = (paymentMethodChoice || 'upi') as PaymentMethod;
 
-    const availableDbProviders = providers.filter(p => p.isAvailable !== false);
-    const chosenProvider = customMeta?.selectedProvider || 
-      (customMeta?.selectedNurseId ? providers.find(p => p.id === customMeta.selectedNurseId) : undefined) ||
-      availableDbProviders[0] ||
-      providers[0];
+    const assignmentMode: 'AUTO' | 'MANUAL' = 
+      (customMeta?.careAssignmentMode === 'manual' || customMeta?.assignmentMode === 'MANUAL') 
+        ? 'MANUAL' 
+        : 'AUTO';
 
-    const newBookingPayload = {
+    const selectedProviderId = assignmentMode === 'MANUAL' && customMeta?.selectedNurseId
+      ? customMeta.selectedNurseId
+      : undefined;
+
+    // Never attach or reveal provider details client-side before backend dispatch + acceptance!
+    const requestPayload = {
       id: newBookingId,
       patientId: patientUser.id || 'usr-patient-default',
       serviceId: primaryService?.id || 'srv-inj-admin',
@@ -1624,11 +1794,9 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       patientAddress: deliveryAddress || patientUser.address || 'B12 DLF Phase 3, Gurugram',
       date: new Date().toISOString().split('T')[0],
       timeSlot: 'Immediate (15-30 Mins)',
-      status: 'awaiting_provider_approval' as BookingStatus,
-      providerId: chosenProvider?.id,
-      providerName: chosenProvider?.name,
-      providerPhone: chosenProvider?.phone,
-      providerTitle: chosenProvider?.title,
+      status: 'requested' as BookingStatus,
+      assignmentMode,
+      selectedProviderId,
       basePrice: subTotal,
       addons: [],
       platformFee: convenienceFee,
@@ -1637,10 +1805,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       paymentMethod: resolvedMethod,
       paymentStatus: (resolvedMethod === 'cash' ? 'pending' : 'paid') as 'pending' | 'paid',
       medicalNotes: customMeta?.medicalNotes || cartItems.map(c => `${c.service.title} (x${c.quantity})`).join(', '),
-      startServiceOtp: generatedOtp,
-      otpCode: generatedOtp,
-      currentEtaMinutes: chosenProvider?.etaMinutes || 18,
-      bookingItems: customMeta?.bookingItems || cartItems.map((c, idx) => ({
+      bookingItems: customMeta?.bookingItems || customMeta?.customBookingItems || cartItems.map((c, idx) => ({
         id: `item-${idx + 1}`,
         serviceId: c.service.id,
         title: c.service.title,
@@ -1654,38 +1819,71 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       createdAt: new Date().toISOString()
     };
 
+    let createdBooking: Booking = {
+      ...(requestPayload as any),
+      providerId: null,
+      providerName: null,
+      providerPhone: null,
+      providerTitle: null,
+      providerAvatar: null,
+      startServiceOtp: null,
+      otpCode: null,
+      maskedCallEnabled: false,
+      statusMessage: 'Finding and confirming your care provider...'
+    };
+
     try {
       const res = await fetch('/api/bookings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newBookingPayload),
+        body: JSON.stringify(requestPayload),
       });
-      if (res.ok) {
-        const created: Booking = await res.json();
-        setBookings(prev => [created, ...prev.filter(b => b.id !== created.id)]);
-        setFlowCurrentScreen(3);
-        clearCart();
-        showToast('Booking Dispatched!', `Visit #${created.id} sent to ${chosenProvider?.name || 'Care Specialist'} for approval.`, 'success');
-        return created;
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        if (res.status === 409 && errData.activeBooking) {
+          await refreshData();
+          showToast('Ongoing Visit Active', errData.error || 'Please complete or cancel your active booking first.', 'warning');
+          return null;
+        }
+        throw new Error(errData.error || 'Failed to create booking.');
       }
-    } catch (err) {
-      console.warn('Booking API error:', err);
+      const serverBooking = await res.json();
+      if (serverBooking && serverBooking.id) {
+        createdBooking = serverBooking;
+      }
+    } catch (err: any) {
+      console.warn('Booking API dispatch notice:', err);
+      showToast('Dispatch Notice', err?.message || 'Could not reach server for dispatch.', 'error');
+      return null;
     }
 
-    setBookings(prev => [newBookingPayload as any, ...prev]);
+    setBookings(prev => {
+      const updatedList = [createdBooking, ...prev.filter(b => b.id !== createdBooking.id)];
+      try {
+        localStorage.setItem('carex_user_bookings', JSON.stringify(updatedList));
+      } catch {}
+      return updatedList;
+    });
+
     setFlowCurrentScreen(3);
     clearCart();
-    showToast('Booking Dispatched!', `Visit #${newBookingId} sent to ${chosenProvider?.name || 'Care Specialist'} for approval.`, 'success');
-    return newBookingPayload as any;
-  }, [hasActiveBooking, activeBooking, cartItems, deliveryAddress, patientUser, providers, clearCart, setFlowCurrentScreen, showToast]);
+    if (createdBooking.status === 'no_provider_available') {
+      showToast('No Providers Available', 'All nearby specialists are currently busy. You can retry dispatch or cancel.', 'warning');
+    } else {
+      showToast('Finding Care Provider', `Visit #${createdBooking.id} submitted. Confirming a verified specialist...`, 'info');
+    }
+    return createdBooking;
+  }, [hasActiveBooking, activeBooking, cartItems, deliveryAddress, patientUser, clearCart, refreshData, setFlowCurrentScreen, showToast]);
 
   const acceptActiveBooking = useCallback(async (bookingId?: string, providerId?: string) => {
     const targetId = bookingId || activeBooking?.id;
     if (!targetId) return null;
 
-    // Strict guard: if the booking already has an assigned provider and is already locked in confirmed/assigned/on_the_way/in_progress, do NOT re-assign
+    // Strict guard: if the booking is already accepted/assigned/enroute/in_progress, do NOT re-assign
     const current = bookings.find(b => b.id === targetId) || (activeBooking?.id === targetId ? activeBooking : null);
     if (current && current.providerId && 
+        current.status !== 'requested' &&
+        current.status !== 'no_provider_available' &&
         current.status !== 'provider_cancelled' && 
         current.status !== 'reassigning' && 
         current.status !== 'assigning' && 
@@ -1711,7 +1909,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const updated = await res.json();
         setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
         setFlowCurrentScreen(4);
-        showToast('Specialist Approved & Assigned', `${updated.providerName || resolvedProv?.name || 'Care Specialist'} accepted your booking!`, 'success');
+        showToast('Specialist Confirmed!', `${updated.providerName || 'Care Specialist'} accepted your visit.`, 'success');
         return updated;
       }
     } catch (e) {
@@ -1925,6 +2123,160 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     showToast('Flow Ready', 'Ready for new visit.', 'info');
   }, [setFlowCurrentScreen, showToast]);
 
+  // Dual-Mode Provider Assignment & 20-Second Request Lifecycle Functions
+  const fetchEligibleProviders = useCallback(async (serviceIds?: string[], patientLat?: number, patientLng?: number, bookingId?: string) => {
+    try {
+      const sIds = serviceIds && serviceIds.length > 0 
+        ? serviceIds.join(',') 
+        : cartItems.map(c => c.service.id).join(',');
+      const lat = patientLat || 28.4850;
+      const lng = patientLng || 77.0900;
+      const bookingParam = bookingId ? `&bookingId=${encodeURIComponent(bookingId)}` : '';
+      const url = `/api/v1/providers/eligible?serviceIds=${encodeURIComponent(sIds)}&patientLat=${lat}&patientLng=${lng}${bookingParam}&_t=${Date.now()}`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        return Array.isArray(data) ? data : [];
+      }
+    } catch (err) {
+      console.warn('Failed to fetch eligible providers:', err);
+    }
+    return [];
+  }, [cartItems]);
+
+  const sendBookingRequestToProvider = useCallback(async (bookingId: string, providerId: string) => {
+    try {
+      const res = await fetch(`/api/v1/bookings/${bookingId}/request-provider`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerId })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        // Keep provider redacted on the patient's activeBooking record until acceptance!
+        setBookings(prev => prev.map(b => b.id === bookingId ? { 
+          ...b, 
+          status: 'requested',
+          providerId: null,
+          providerName: null,
+          maskedCallEnabled: false,
+          statusMessage: data.message || 'Finding and confirming your care provider...'
+        } : b));
+        showToast('Request Sent (20s Timer)', 'Request dispatched to provider. Waiting for confirmation...', 'info');
+        return data;
+      } else {
+        showToast('Provider Unavailable', data.error || 'Selected provider is no longer available.', 'warning');
+        return data;
+      }
+    } catch (err) {
+      console.warn('Failed to send booking request:', err);
+    }
+    return null;
+  }, [showToast]);
+
+  const checkBookingRequestStatus = useCallback(async (bookingId: string) => {
+    try {
+      const res = await fetch(`/api/v1/bookings/${bookingId}/request-status?_t=${Date.now()}`, { cache: 'no-store' });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('Failed to check request status:', err);
+    }
+    return { status: 'NONE', remainingSeconds: 0 };
+  }, []);
+
+  const respondToBookingRequest = useCallback(async (requestId: string, action: 'ACCEPT' | 'DECLINE', providerId?: string) => {
+    try {
+      const res = await fetch(`/api/v1/booking-requests/${requestId}/respond`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, providerId })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        if (action === 'ACCEPT') {
+          showToast('Visit Request Accepted', 'Care Specialist confirmed and ready for dispatch.', 'success');
+          refreshData();
+        } else {
+          showToast('Visit Request Declined', 'Request automatically rerouted to next eligible specialist.', 'info');
+          refreshData();
+        }
+        return data;
+      } else {
+        showToast('Response Error', data.error || 'Failed to respond to request.', 'error');
+        return data;
+      }
+    } catch (err) {
+      console.warn('Failed to respond to request:', err);
+      return { error: 'Network failure' };
+    }
+  }, [showToast, refreshData]);
+
+  const switchToAutoAssign = useCallback(async (bookingId: string) => {
+    try {
+      const res = await fetch(`/api/v1/bookings/${bookingId}/switch-to-auto`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setBookings(prev => prev.map(b => b.id === bookingId ? (
+          data.booking ? data.booking : {
+            ...b,
+            assignmentMode: 'AUTO',
+            status: (data.status || 'requested') as BookingStatus,
+            providerId: null,
+            providerName: null,
+            maskedCallEnabled: false,
+            statusMessage: data.message || 'Finding and confirming your care provider...'
+          }
+        ) : b));
+        showToast('Auto-Dispatch Started', data.message || 'Finding and confirming your care provider...', 'info');
+        return data;
+      }
+    } catch (err) {
+      console.warn('Failed to switch to auto-assign:', err);
+    }
+    return null;
+  }, [showToast]);
+
+  const retryBookingDispatch = useCallback(async (bookingId: string) => {
+    try {
+      const res = await fetch(`/api/v1/bookings/${bookingId}/retry-dispatch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        if (data.booking) {
+          setBookings(prev => prev.map(b => b.id === bookingId ? data.booking : b));
+        }
+        showToast(
+          data.status === 'no_provider_available' ? 'No Providers Available' : 'Retrying Dispatch',
+          data.message || 'Searching for available verified specialists...',
+          data.status === 'no_provider_available' ? 'warning' : 'info'
+        );
+        return data;
+      }
+    } catch (err) {
+      console.warn('Failed to retry dispatch:', err);
+    }
+    return null;
+  }, [showToast]);
+
+  const fetchIncomingRequestsForProvider = useCallback(async (providerId: string) => {
+    try {
+      const res = await fetch(`/api/v1/providers/${providerId}/incoming-requests?_t=${Date.now()}`, { cache: 'no-store' });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (err) {
+      console.warn('Failed to fetch incoming requests:', err);
+    }
+    return [];
+  }, []);
+
   return (
     <CareXContext.Provider
       value={{
@@ -1933,6 +2285,8 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         activeTab,
         setActiveTab,
         services,
+        categories,
+        careDurationPlans,
         providers,
         bookings,
         patientUser,
@@ -2018,7 +2372,14 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateBookingItemStatus,
         completeBookingByProvider,
         completeBookingByPatient,
-        providerCancelActiveBooking
+        providerCancelActiveBooking,
+        fetchEligibleProviders,
+        sendBookingRequestToProvider,
+        checkBookingRequestStatus,
+        respondToBookingRequest,
+        switchToAutoAssign,
+        retryBookingDispatch,
+        fetchIncomingRequestsForProvider
       }}
     >
       {children}
