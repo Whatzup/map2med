@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "python3 backend/dev_runner.py",
-    "build": "./node_modules/.bin/vite build frontend",
+    "build": "vite build frontend",
     "start": "python3 backend/dev_runner.py --prod",
     "clean": "rm -rf frontend/dist dist",
     "lint": "./node_modules/.bin/tsc -p frontend/tsconfig.json --noEmit"
