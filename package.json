@@ -3,12 +3,13 @@
   "private": true,
   "version": "2.0.0",
   "type": "module",
+  "packageManager": "npm@10.9.2",
   "engines": {
     "node": ">=20.19.0"
   },
   "scripts": {
     "dev": "python3 backend/dev_runner.py",
-    "build": "vite build frontend",
+    "build": "vite build frontend && node -e \"const fs = require('fs'); fs.cpSync('frontend/dist', 'dist', {recursive: true});\"",
     "start": "python3 backend/dev_runner.py --prod",
     "clean": "rm -rf frontend/dist dist",
     "lint": "./node_modules/.bin/tsc -p frontend/tsconfig.json --noEmit"

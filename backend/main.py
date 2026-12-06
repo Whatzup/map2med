@@ -203,6 +203,8 @@ UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
 
 FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+if not FRONTEND_DIST.exists() and (PROJECT_ROOT / "dist").exists():
+    FRONTEND_DIST = PROJECT_ROOT / "dist"
 if FRONTEND_DIST.exists():
     assets_dir = FRONTEND_DIST / "assets"
     if assets_dir.exists():
