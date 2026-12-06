@@ -112,6 +112,9 @@ def main() -> int:
             "0.0.0.0",
             "--port",
             port,
+            "--proxy-headers",
+            "--forwarded-allow-ips",
+            "*",
         ]
         os.execv(python_exe, cmd)
         return 0

@@ -1,0 +1,16 @@
+[Unit]
+Description=Map2Medic FastAPI Application (Patient, Provider & /admin)
+After=network.target mysql.service mariadb.service
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/var/www/map2medic
+EnvironmentFile=/var/www/map2medic/backend/.env
+ExecStart=/var/www/map2medic/backend/.venv/bin/uvicorn main:app --app-dir /var/www/map2medic/backend --host 127.0.0.1 --port 8001 --workers 2 --proxy-headers --forwarded-allow-ips *
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

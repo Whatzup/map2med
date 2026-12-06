@@ -1,0 +1,20 @@
+# Use this ONLY on Hostinger Shared/Cloud Hosting if Apache serves frontend/dist/ directly from public_html/
+# while Python Passenger handles /api/* and /uploads/*.
+# Place inside public_html/.htaccess alongside the copied contents of frontend/dist/.
+
+RewriteEngine On
+
+# Pass API, uploads, and WebSocket paths directly to backend handler
+RewriteRule ^(api|uploads|ws)(/.*)?$ - [L]
+
+# Standalone Admin Webapp entry
+RewriteRule ^admin/?$ /admin.html [L]
+RewriteRule ^admin/.*$ /admin.html [L]
+
+# Serve existing static files (assets, icons, sw.js, manifest.webmanifest)
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+# Patient & Provider SPA fallback
+RewriteRule ^ /index.html [L]

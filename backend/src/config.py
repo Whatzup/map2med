@@ -23,7 +23,10 @@ ALLOWED_ORIGINS_RAW = os.getenv(
     "ALLOWED_ORIGINS",
     "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173",
 )
-ALLOWED_ORIGINS = [o.strip() for o in ALLOWED_ORIGINS_RAW.split(",") if o.strip()]
+ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in ALLOWED_ORIGINS_RAW.split(",") if o.strip()]
+_app_url = (os.getenv("APP_URL") or "").strip().rstrip("/")
+if _app_url and _app_url != "MY_APP_URL" and _app_url not in ALLOWED_ORIGINS:
+    ALLOWED_ORIGINS.append(_app_url)
 
 ACCEPTANCE_WINDOW_SECONDS = 20
 

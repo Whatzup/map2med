@@ -210,17 +210,20 @@ if FRONTEND_DIST.exists():
 
     @app.get("/{full_path:path}")
     async def serve_spa(full_path: str):
-        if full_path.startswith("api/") or full_path.startswith("uploads/"):
-            return {"detail": "Not Found"}
+        if full_path.startswith("api/") or full_path.startswith("uploads/") or full_path.startswith("ws/"):
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        no_cache_headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
         clean_path = full_path.strip("/")
         if clean_path == "admin" or clean_path.startswith("admin/") or clean_path == "admin.html":
             admin_entry = FRONTEND_DIST / "admin.html"
             if admin_entry.is_file():
-                return FileResponse(str(admin_entry))
+                return FileResponse(str(admin_entry), headers=no_cache_headers)
         candidate = (FRONTEND_DIST / full_path).resolve()
         if str(candidate).startswith(str(FRONTEND_DIST.resolve()) + os.sep) and candidate.is_file():
+            if candidate.name in {"index.html", "admin.html", "sw.js"}:
+                return FileResponse(str(candidate), headers=no_cache_headers)
             return FileResponse(str(candidate))
-        return FileResponse(str(FRONTEND_DIST / "index.html"))
+        return FileResponse(str(FRONTEND_DIST / "index.html"), headers=no_cache_headers)
 
 
 if __name__ == "__main__":
