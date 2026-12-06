@@ -21,7 +21,11 @@ import {
   Save,
   Check,
   Truck,
-  ArrowRight
+  ArrowRight,
+  ExternalLink,
+  FileCheck,
+  KeyRound,
+  Star
 } from 'lucide-react';
 
 interface VisitDetailsModalProps {
@@ -29,6 +33,7 @@ interface VisitDetailsModalProps {
   onClose: () => void;
   onSaveVitals?: (bookingId: string, vitals: NonNullable<Booking['vitalsRecorded']>) => Promise<void>;
   onUpdateStatus?: (bookingId: string, status: BookingStatus) => Promise<void>;
+  onRateMedic?: (booking: Booking) => void;
   isProviderView?: boolean;
 }
 
@@ -37,8 +42,35 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
   onClose,
   onSaveVitals,
   onUpdateStatus,
+  onRateMedic,
   isProviderView = false
 }) => {
+  const vitals = booking?.vitalsRecorded || {};
+
+  // Editable vitals state (all hooks declared unconditionally before any early return)
+  const [bpSys, setBpSys] = useState(vitals.bloodPressure?.split('/')[0] || (vitals as any).bp?.split('/')[0] || '');
+  const [bpDia, setBpDia] = useState(vitals.bloodPressure?.split('/')[1] || (vitals as any).bp?.split('/')[1] || '');
+  const [pulse, setPulse] = useState(vitals.pulseRate || (vitals as any).pulse || '');
+  const [temp, setTemp] = useState(vitals.temperature || (vitals as any).temp || '');
+  const [spo2, setSpo2] = useState(vitals.spO2 || (vitals as any).spo2 || '');
+  const [glucose, setGlucose] = useState(vitals.nurseNotes?.match(/Glucose:\s*(\d+)/i)?.[1] || '');
+  const [notes, setNotes] = useState(vitals.nurseNotes || '');
+  const [isSaving, setIsSaving] = useState(false);
+  const [savedSuccess, setSavedSuccess] = useState(false);
+
+  // Sync vitals inputs whenever a different booking is opened
+  useEffect(() => {
+    const v = booking?.vitalsRecorded || {};
+    setBpSys(v.bloodPressure?.split('/')[0] || (v as any).bp?.split('/')[0] || '');
+    setBpDia(v.bloodPressure?.split('/')[1] || (v as any).bp?.split('/')[1] || '');
+    setPulse(v.pulseRate || (v as any).pulse || '');
+    setTemp(v.temperature || (v as any).temp || '');
+    setSpo2(v.spO2 || (v as any).spo2 || '');
+    setGlucose(v.nurseNotes?.match(/Glucose:\s*(\d+)/i)?.[1] || '');
+    setNotes(v.nurseNotes || '');
+    setSavedSuccess(false);
+  }, [booking?.id, booking?.vitalsRecorded]);
+
   // Keyboard Escape listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -54,8 +86,6 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
 
   if (!booking) return null;
 
-  const vitals = booking.vitalsRecorded || {};
-
   const hasRecordedVitals = Boolean(
     vitals.bloodPressure || 
     vitals.pulseRate || 
@@ -64,17 +94,6 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
     vitals.nurseNotes ||
     (vitals as any).bp
   );
-
-  // Editable vitals state
-  const [bpSys, setBpSys] = useState(vitals.bloodPressure?.split('/')[0] || (vitals as any).bp?.split('/')[0] || '');
-  const [bpDia, setBpDia] = useState(vitals.bloodPressure?.split('/')[1] || (vitals as any).bp?.split('/')[1] || '');
-  const [pulse, setPulse] = useState(vitals.pulseRate || (vitals as any).pulse || '');
-  const [temp, setTemp] = useState(vitals.temperature || (vitals as any).temp || '');
-  const [spo2, setSpo2] = useState(vitals.spO2 || (vitals as any).spo2 || '');
-  const [glucose, setGlucose] = useState(vitals.nurseNotes?.match(/Glucose:\s*(\d+)/i)?.[1] || '');
-  const [notes, setNotes] = useState(vitals.nurseNotes || '');
-  const [isSaving, setIsSaving] = useState(false);
-  const [savedSuccess, setSavedSuccess] = useState(false);
 
   const handleSave = async (e: React.SyntheticEvent, andComplete: boolean = false) => {
     e.preventDefault();
@@ -121,6 +140,21 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
     'no_provider_available'
   ];
   const isPreAcceptance = !isProviderView && preAcceptanceStatuses.includes(statusLower);
+  const otpVisibleStatuses = [
+    'accepted',
+    'assigned',
+    'confirmed',
+    'enroute',
+    'en_route',
+    'on_the_way',
+    'arrived',
+    'arriving'
+  ];
+  const visitStartOtp =
+    !isProviderView && otpVisibleStatuses.includes(statusLower)
+      ? (booking.start_otp || booking.visit_otp || booking.startServiceOtp || booking.otpCode || '')
+      : '';
+  const hasSubmittedReview = Boolean(booking.has_review || booking.hasReview || booking.review);
 
   const getStatusBadge = (status: BookingStatus) => {
     const s = (status || '').toLowerCase();
@@ -130,17 +164,17 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
       case 'in_progress':
       case 'service_started':
       case 'awaiting_completion_confirmation':
-        return <span className="px-3 py-1 rounded-full bg-teal-100 text-teal-800 border border-teal-300 text-xs font-extrabold uppercase tracking-wider flex items-center gap-1 animate-pulse"><Activity className="w-3.5 h-3.5" /> Care In Progress</span>;
+        return <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-extrabold uppercase tracking-wider flex items-center gap-1 animate-pulse"><Activity className="w-3.5 h-3.5" /> Care In Progress</span>;
       case 'arrived':
       case 'arriving':
-        return <span className="px-3 py-1 rounded-full bg-blue-100 text-blue-800 border border-blue-300 text-xs font-extrabold uppercase tracking-wider">Arrived on Site 🏠</span>;
+        return <span className="px-3 py-1 rounded-full bg-sky-100 text-sky-800 border border-sky-300 text-xs font-extrabold uppercase tracking-wider">Arrived on Site 🏠</span>;
       case 'enroute':
       case 'en_route':
       case 'on_the_way':
-        return <span className="px-3 py-1 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-300 text-xs font-extrabold uppercase tracking-wider">En Route 🚗</span>;
+        return <span className="px-3 py-1 rounded-full bg-sky-50 text-sky-800 border border-sky-200 text-xs font-extrabold uppercase tracking-wider">En Route 🚗</span>;
       case 'accepted':
       case 'assigned':
-        return <span className="px-3 py-1 rounded-full bg-teal-100 text-teal-800 border border-teal-300 text-xs font-extrabold uppercase tracking-wider">Accepted &amp; Assigned</span>;
+        return <span className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-extrabold uppercase tracking-wider">Accepted &amp; Assigned</span>;
       case 'requested':
       case 'confirmed':
         return <span className="px-3 py-1 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-xs font-extrabold uppercase tracking-wider animate-pulse">Confirming Specialist ⏳</span>;
@@ -161,55 +195,136 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="visit-details-title"
-      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6 bg-slate-950/70 backdrop-blur-md animate-in fade-in duration-200 overflow-y-auto"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200 overflow-y-auto"
     >
-      <div className="relative bg-white rounded-2xl sm:rounded-3xl shadow-2xl max-w-2xl w-full border border-slate-200 overflow-hidden my-auto max-h-[92vh] flex flex-col text-slate-800 animate-in zoom-in-95 duration-150">
+      <div className="relative bg-white rounded-3xl shadow-2xl max-w-2xl w-full border border-slate-200 overflow-hidden my-auto max-h-[92vh] flex flex-col text-slate-800 animate-in zoom-in-95 duration-150">
         
         {/* Header */}
-        <div className="bg-gradient-to-r from-teal-900 via-teal-800 to-slate-900 text-white p-5 sm:p-6 relative shrink-0">
+        <div className="bg-gradient-to-r from-[#073b34] to-[#0a4a40] text-white p-4 px-5 relative shrink-0">
           <button
             onClick={onClose}
             aria-label="Close visit details dialog"
             title="Close dialog (Esc)"
-            className="absolute top-3.5 right-3.5 sm:top-4 sm:right-4 w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-white/20 hover:bg-white/35 text-white transition-all shadow-md active:scale-95 cursor-pointer z-30 shrink-0 border border-white/20"
+            className="absolute top-3.5 right-3.5 w-9 h-9 min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-emerald-100 hover:text-white transition-all active:scale-95 cursor-pointer z-30 shrink-0"
           >
-            <X className="w-6 h-6 text-white stroke-[2.5]" />
+            <X className="w-5 h-5" />
           </button>
 
           <div className="flex flex-wrap items-center gap-2 mb-2 pr-12">
-            <span className="font-mono text-xs font-bold text-teal-200 bg-white/10 px-2.5 py-0.5 rounded-md border border-teal-400/30">
+            <span className="font-mono text-[10px] font-bold text-emerald-100 bg-white/10 px-2 py-0.5 rounded border border-emerald-400/30">
               #{booking.id}
             </span>
             {getStatusBadge(booking.status)}
-            <span className="px-2.5 py-0.5 rounded-md bg-teal-400/20 text-teal-200 text-xs font-bold uppercase">
+            <span className="px-2 py-0.5 rounded bg-emerald-400/20 text-emerald-100 text-[10px] font-bold uppercase">
               {booking.serviceType}
             </span>
           </div>
 
-          <h2 id="visit-details-title" className="text-xl sm:text-2xl font-extrabold font-heading text-white flex items-center gap-2">
-            <ServiceIcon category={booking.category} serviceName={booking.serviceName} className="w-6 h-6 text-teal-300 shrink-0" />
+          <h2 id="visit-details-title" className="text-base sm:text-lg font-extrabold font-heading text-white flex items-center gap-2">
+            <ServiceIcon category={booking.category} serviceName={booking.serviceName} className="w-5 h-5 text-emerald-300 shrink-0" />
             <span>{booking.serviceName}</span>
           </h2>
-          <p className="text-xs text-teal-100/90 mt-1 flex items-center gap-3">
-            <span className="flex items-center gap-1"><Calendar className="w-3.5 h-3.5 text-teal-300" /> {booking.date}</span>
-            <span className="flex items-center gap-1"><Clock className="w-3.5 h-3.5 text-teal-300" /> {booking.timeSlot}</span>
+          <p className="text-xs text-emerald-100 mt-0.5 flex items-center gap-3">
+            <span className="flex items-center gap-1"><Calendar className="w-3.5 h-3.5 text-emerald-300" /> {booking.date}</span>
+            <span className="flex items-center gap-1"><Clock className="w-3.5 h-3.5 text-emerald-300" /> {booking.timeSlot}</span>
           </p>
         </div>
 
         {/* Modal Body Scrollable */}
         <div className="p-4 sm:p-6 space-y-6 overflow-y-auto max-h-[calc(92vh-140px)]">
+
+          {/* PATIENT VISIT VERIFICATION OTP CARD (Visible in accepted / enroute / arrived, hidden once in_progress+) */}
+          {visitStartOtp && (
+            <div
+              data-testid="visit-details-otp-card"
+              className="rounded-2xl bg-gradient-to-r from-[#073b34] to-[#0b5649] text-white p-4 sm:p-5 border border-emerald-400/30 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+                  <KeyRound className="w-5 h-5 text-emerald-200" />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-200 block">
+                    Visit Verification OTP
+                  </span>
+                  <p className="text-xs text-white/95 font-medium mt-0.5 leading-snug">
+                    Share this OTP with your medic when they arrive to begin your visit.
+                  </p>
+                </div>
+              </div>
+              <div className="bg-white text-[#073b34] rounded-2xl px-4 py-2 text-center border-2 border-emerald-300 shadow-sm shrink-0">
+                <span className="font-mono-num text-2xl font-black tracking-[0.25em]">{visitStartOtp}</span>
+              </div>
+            </div>
+          )}
+
+          {/* PATIENT RATING / REVIEW SUMMARY OR CTA ON COMPLETED VISITS */}
+          {!isProviderView && statusLower === 'completed' && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              {hasSubmittedReview && booking.review ? (
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                      Your Visit Review
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white border border-amber-300 text-amber-700 font-mono-num text-xs font-extrabold">
+                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                      <span>{booking.review.rating} / 5</span>
+                    </span>
+                  </div>
+                  {booking.review.tags && booking.review.tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {booking.review.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="px-2 py-0.5 rounded-lg bg-white border border-amber-200 text-[10px] font-bold text-slate-700"
+                        >
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {booking.review.reviewText && (
+                    <p className="text-xs text-slate-700 italic">&ldquo;{booking.review.reviewText}&rdquo;</p>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="min-w-0">
+                    <h4 className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                      <Star className="w-4 h-4 fill-amber-400 text-amber-500 shrink-0" />
+                      <span>Rate {booking.providerName || 'Your Medic'}</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      Share your bedside care experience to help other patients.
+                    </p>
+                  </div>
+                  {onRateMedic && (
+                    <button
+                      type="button"
+                      onClick={() => onRateMedic(booking)}
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#084d3e] hover:bg-[#063f33] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer shrink-0"
+                    >
+                      <Star className="w-3.5 h-3.5 fill-amber-300 text-amber-300" />
+                      <span>Rate Medic</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
           
           {/* PROVIDER DISPATCH & VISIT STATUS ACTION BAR */}
           {isProviderView && (
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[11px] uppercase font-bold text-slate-500 tracking-wider">
+                  <span className="text-[10px] uppercase font-bold text-slate-500 tracking-wider">
                     Provider Dispatch Status:
                   </span>
                   {getStatusBadge(booking.status)}
                 </div>
-                <span className="text-[11px] font-bold text-teal-800 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-full">
+                <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
                   {(statusLower === 'confirmed' || statusLower === 'requested') ? 'Step 1/5: Request Acceptance' :
                    (statusLower === 'accepted' || statusLower === 'assigned') ? 'Step 2/5: Transit Preparation' :
                    (statusLower === 'enroute' || statusLower === 'en_route' || statusLower === 'on_the_way') ? 'Step 3/5: En Route' :
@@ -220,7 +335,7 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
 
               {/* Stage-specific guidance & action buttons */}
               {(statusLower === 'confirmed' || statusLower === 'requested') && (
-                <div className="p-3.5 bg-amber-50/80 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="p-3 bg-amber-50/80 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <p className="text-xs font-bold text-amber-950">New Visit Request Pending Acceptance ⏳</p>
                     <p className="text-[11px] text-amber-800">Review patient location, time slot, and medical notes below before accepting.</p>
@@ -229,14 +344,14 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
                     <button
                       type="button"
                       onClick={() => onUpdateStatus && onUpdateStatus(booking.id, 'cancelled')}
-                      className="px-3 py-1.5 bg-white border border-rose-300 text-rose-700 hover:bg-rose-50 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                      className="px-3 py-1.5 bg-rose-50/80 border border-rose-300 text-rose-700 hover:bg-rose-100 rounded-xl text-xs font-bold transition-all cursor-pointer"
                     >
                       Decline Request
                     </button>
                     <button
                       type="button"
                       onClick={() => onUpdateStatus && onUpdateStatus(booking.id, 'accepted')}
-                      className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center gap-1.5"
+                      className="px-3.5 py-1.5 bg-[#084d3e] hover:bg-[#063f33] text-white rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer flex items-center gap-1.5"
                     >
                       <Check className="w-3.5 h-3.5" />
                       Accept Visit Request
@@ -246,15 +361,15 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
               )}
 
               {(statusLower === 'accepted' || statusLower === 'assigned') && (
-                <div className="p-3.5 bg-teal-50/80 border border-teal-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="p-3 bg-emerald-50/60 border border-emerald-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <p className="text-xs font-bold text-teal-950">Visit Accepted · Ready for Departure 📋</p>
-                    <p className="text-[11px] text-teal-800">Equip sterile care kit and begin travel to patient address.</p>
+                    <p className="text-xs font-bold text-emerald-950">Visit Accepted · Ready for Departure</p>
+                    <p className="text-[11px] text-emerald-800">Equip sterile care kit and begin travel to patient address.</p>
                   </div>
                   <button
                     type="button"
                     onClick={() => onUpdateStatus && onUpdateStatus(booking.id, 'enroute')}
-                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center gap-1.5"
+                    className="px-3.5 py-1.5 bg-[#084d3e] hover:bg-[#063f33] text-white rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer flex items-center gap-1.5"
                   >
                     <Truck className="w-4 h-4" />
                     Start Travel (En Route 🚗)
@@ -263,15 +378,15 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
               )}
 
               {(statusLower === 'enroute' || statusLower === 'en_route' || statusLower === 'on_the_way') && (
-                <div className="p-3.5 bg-indigo-50/80 border border-indigo-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="p-3 bg-emerald-50/60 border border-emerald-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <p className="text-xs font-bold text-indigo-950">Transit In Progress 🚗</p>
-                    <p className="text-[11px] text-indigo-800">Patient sees live dispatch progress. Click below once you arrive at the address.</p>
+                    <p className="text-xs font-bold text-emerald-950">Transit In Progress 🚗</p>
+                    <p className="text-[11px] text-emerald-800">Patient sees live dispatch progress. Click below once you arrive at the address.</p>
                   </div>
                   <button
                     type="button"
                     onClick={() => onUpdateStatus && onUpdateStatus(booking.id, 'arrived')}
-                    className="px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center gap-1.5"
+                    className="px-3.5 py-1.5 bg-[#084d3e] hover:bg-[#063f33] text-white rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer flex items-center gap-1.5"
                   >
                     <MapPin className="w-4 h-4" />
                     Arrived at Doorstep 🏠
@@ -280,15 +395,15 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
               )}
 
               {(statusLower === 'arrived' || statusLower === 'arriving') && (
-                <div className="p-3.5 bg-blue-50/80 border border-blue-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="p-3 bg-sky-50/80 border border-sky-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
-                    <p className="text-xs font-bold text-blue-950">Arrived at Patient Doorstep 🏠</p>
-                    <p className="text-[11px] text-blue-800">Verify patient identity, don PPE, and begin treatment.</p>
+                    <p className="text-xs font-bold text-sky-950">Arrived at Patient Doorstep 🏠</p>
+                    <p className="text-[11px] text-sky-800">Verify patient identity, don PPE, and begin treatment.</p>
                   </div>
                   <button
                     type="button"
                     onClick={() => onUpdateStatus && onUpdateStatus(booking.id, 'in_progress')}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center gap-1.5"
+                    className="px-3.5 py-1.5 bg-[#084d3e] hover:bg-[#063f33] text-white rounded-xl text-xs font-bold transition-all shadow-2xs cursor-pointer flex items-center gap-1.5"
                   >
                     <Stethoscope className="w-4 h-4" />
                     Begin Treatment / Check-In 🩺
@@ -297,9 +412,9 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
               )}
 
               {(statusLower === 'in_progress' || statusLower === 'service_started' || statusLower === 'awaiting_completion_confirmation') && (
-                <div className="p-3.5 bg-amber-50/80 border border-amber-200 rounded-xl">
-                  <p className="text-xs font-bold text-amber-950">Care Session In Progress 🩺</p>
-                  <p className="text-[11px] text-amber-800">Administer procedure and enter vitals below. When finished, click <strong>"Save Vitals &amp; Complete Visit"</strong>.</p>
+                <div className="p-3 bg-emerald-50/60 border border-emerald-200 rounded-xl">
+                  <p className="text-xs font-bold text-emerald-950">Care Session In Progress 🩺</p>
+                  <p className="text-[11px] text-emerald-800">Administer procedure and enter vitals below. When finished, click <strong>"Save Vitals &amp; Complete Visit"</strong>.</p>
                 </div>
               )}
 
@@ -313,10 +428,10 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
           )}
 
           {/* SECTION 1: VITALS RECORDED DURING THIS SPECIFIC VISIT */}
-          <div className="bg-gradient-to-br from-slate-50 to-teal-50/30 rounded-2xl p-4 sm:p-5 border border-teal-100 space-y-4">
-            <div className="flex items-center justify-between border-b border-teal-200/60 pb-3">
+          <div className="bg-gradient-to-br from-slate-50 to-emerald-50/40 rounded-2xl p-4 sm:p-5 border border-emerald-100 space-y-4">
+            <div className="flex items-center justify-between border-b border-emerald-200/60 pb-3">
               <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-teal-700 text-white flex items-center justify-center font-bold shadow-xs">
+                <div className="w-8 h-8 rounded-xl bg-[#084d3e] text-white flex items-center justify-center font-bold shadow-xs">
                   <Activity className="w-4 h-4" />
                 </div>
                 <div>
@@ -343,12 +458,12 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
             {/* Vitals Display Grid */}
             {hasRecordedVitals ? (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="bg-white p-3 rounded-xl border border-teal-200/80 shadow-2xs">
-                  <span className="text-[10px] font-bold text-teal-800 uppercase block">Blood Pressure</span>
-                  <p className="text-lg font-extrabold text-teal-950 font-heading mt-0.5">
+                <div className="bg-white p-3 rounded-xl border border-emerald-200/80 shadow-2xs">
+                  <span className="text-[10px] font-bold text-emerald-800 uppercase block">Blood Pressure</span>
+                  <p className="text-lg font-extrabold text-emerald-950 font-heading mt-0.5">
                     {vitals.bloodPressure || (vitals as any).bp || 'Not Recorded'}
                   </p>
-                  <span className="text-[9px] text-teal-700 font-medium">Systolic / Diastolic</span>
+                  <span className="text-[9px] text-emerald-700 font-medium">Systolic / Diastolic</span>
                 </div>
 
                 <div className="bg-white p-3 rounded-xl border border-emerald-200/80 shadow-2xs">
@@ -397,14 +512,14 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
 
           {/* SECTION 2: EDITABLE VITALS FORM FOR IN-PROGRESS VISITS / PROVIDERS */}
           {(isProviderView || booking.status === 'in_progress' || booking.status === 'arrived') && onSaveVitals && (
-            <form onSubmit={handleSave} className="bg-amber-50/60 border border-amber-200 rounded-2xl p-4 space-y-3">
+            <form onSubmit={handleSave} className="bg-emerald-50/50 border border-emerald-200 rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold text-amber-950 flex items-center gap-1.5 uppercase tracking-wider">
-                  <Sparkles className="w-4 h-4 text-amber-600" />
+                <h4 className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5 uppercase tracking-wider">
+                  <Sparkles className="w-4 h-4 text-emerald-700" />
                   <span>Record / Update Vitals For This Visit</span>
                 </h4>
                 {savedSuccess && (
-                  <span className="text-xs font-bold text-emerald-800 bg-emerald-100 px-2.5 py-0.5 rounded-full flex items-center gap-1">
+                  <span className="text-xs font-bold text-emerald-800 bg-emerald-100 px-2.5 py-0.5 rounded-full flex items-center gap-1 border border-emerald-200">
                     <Check className="w-3.5 h-3.5 text-emerald-600" /> Saved to Chart!
                   </span>
                 )}
@@ -412,14 +527,14 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
 
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 <div>
-                  <label className="text-[10px] font-bold text-slate-700 mb-0.5 block">BP Sys/Dia</label>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5 uppercase tracking-wider">BP Sys/Dia</label>
                   <div className="flex items-center gap-1">
                     <input
                       type="text"
                       value={bpSys}
                       onChange={(e) => setBpSys(e.target.value)}
                       placeholder="120"
-                      className="w-full text-center py-1.5 px-1 bg-white border border-slate-200 rounded-lg text-xs font-bold"
+                      className="w-full text-center py-1.5 px-1 bg-white border border-slate-200 rounded-xl text-xs font-bold focus:outline-hidden focus:ring-1 focus:ring-emerald-600"
                     />
                     <span>/</span>
                     <input
@@ -427,96 +542,183 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
                       value={bpDia}
                       onChange={(e) => setBpDia(e.target.value)}
                       placeholder="80"
-                      className="w-full text-center py-1.5 px-1 bg-white border border-slate-200 rounded-lg text-xs font-bold"
+                      className="w-full text-center py-1.5 px-1 bg-white border border-slate-200 rounded-xl text-xs font-bold focus:outline-hidden focus:ring-1 focus:ring-emerald-600"
                     />
                   </div>
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-bold text-slate-700 mb-0.5 block">Pulse (bpm)</label>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5 uppercase tracking-wider">Pulse (bpm)</label>
                   <input
                     type="text"
                     value={pulse}
                     onChange={(e) => setPulse(e.target.value)}
                     placeholder="72"
-                    className="w-full text-center py-1.5 px-1 bg-white border border-slate-200 rounded-lg text-xs font-bold"
+                    className="w-full text-center py-1.5 px-1 bg-white border border-slate-200 rounded-xl text-xs font-bold focus:outline-hidden focus:ring-1 focus:ring-emerald-600"
                   />
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-bold text-slate-700 mb-0.5 block">SpO2 (%)</label>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5 uppercase tracking-wider">SpO2 (%)</label>
                   <input
                     type="text"
                     value={spo2}
                     onChange={(e) => setSpo2(e.target.value)}
                     placeholder="98%"
-                    className="w-full text-center py-1.5 px-1 bg-white border border-slate-200 rounded-lg text-xs font-bold"
+                    className="w-full text-center py-1.5 px-1 bg-white border border-slate-200 rounded-xl text-xs font-bold focus:outline-hidden focus:ring-1 focus:ring-emerald-600"
                   />
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-bold text-slate-700 mb-0.5 block">Temp (°F)</label>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5 uppercase tracking-wider">Temp (°F)</label>
                   <input
                     type="text"
                     value={temp}
                     onChange={(e) => setTemp(e.target.value)}
                     placeholder="98.6°F"
-                    className="w-full text-center py-1.5 px-1 bg-white border border-slate-200 rounded-lg text-xs font-bold"
+                    className="w-full text-center py-1.5 px-1 bg-white border border-slate-200 rounded-xl text-xs font-bold focus:outline-hidden focus:ring-1 focus:ring-emerald-600"
                   />
                 </div>
 
                 <div>
-                  <label className="text-[10px] font-bold text-slate-700 mb-0.5 block">Glucose (mg/dL)</label>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-0.5 uppercase tracking-wider">Glucose (mg/dL)</label>
                   <input
                     type="text"
                     value={glucose}
                     onChange={(e) => setGlucose(e.target.value)}
                     placeholder="110"
-                    className="w-full text-center py-1.5 px-1 bg-white border border-slate-200 rounded-lg text-xs font-bold"
+                    className="w-full text-center py-1.5 px-1 bg-white border border-slate-200 rounded-xl text-xs font-bold focus:outline-hidden focus:ring-1 focus:ring-emerald-600"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="text-[10px] font-bold text-slate-700 mb-0.5 block">Visit Clinical Notes</label>
+                <label className="block text-[10px] font-bold text-slate-500 mb-0.5 uppercase tracking-wider">Visit Clinical Notes</label>
                 <textarea
                   rows={2}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   placeholder="Record observations, dressing condition, or medication administered during this visit..."
-                  className="w-full p-2 text-xs bg-white border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-teal-500"
+                  className="w-full p-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-hidden focus:ring-1 focus:ring-emerald-600 resize-none"
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2 flex-wrap pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-end gap-2 flex-wrap pt-2 border-t border-emerald-200/60">
                 <button
                   type="button"
                   disabled={isSaving}
                   onClick={(e) => handleSave(e, false)}
-                  className="px-3.5 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-bold rounded-xl text-xs flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                  className="px-3.5 py-1.5 bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold rounded-xl text-xs flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5 text-slate-500" />
                   <span>{isSaving ? 'Saving...' : 'Save Vitals (Draft)'}</span>
                 </button>
                 {isProviderView && booking.status !== 'completed' && booking.status !== 'cancelled' && (
-                  <button
-                    type="button"
-                    disabled={isSaving}
-                    onClick={(e) => handleSave(e, true)}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>{isSaving ? 'Completing...' : 'Save Vitals & Complete Visit ✅'}</span>
-                  </button>
+                  booking.isCompletedByProvider ? (
+                    <span className="px-3.5 py-1.5 bg-amber-50 text-amber-900 border border-amber-200 rounded-xl text-xs font-bold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-amber-700" />
+                      <span>Confirmed · Awaiting Patient</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={(e) => handleSave(e, true)}
+                      className="px-4 py-1.5 bg-[#084d3e] hover:bg-[#063f33] text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>
+                        {isSaving
+                          ? 'Completing...'
+                          : booking.isCompletedByPatient
+                          ? 'Save Vitals & Finalize Visit ✓'
+                          : 'Save Vitals & Complete Visit ✓'}
+                      </span>
+                    </button>
+                  )
                 )}
               </div>
             </form>
           )}
 
+          {/* SECTION 2B: ATTACHED PRESCRIPTION (Rx) DOCUMENTS */}
+          {(() => {
+            const rxRecords =
+              booking.prescriptions && booking.prescriptions.length > 0
+                ? booking.prescriptions
+                : booking.prescriptionUrl
+                ? [
+                    {
+                      id: `rx-${booking.id}`,
+                      medicationName: booking.serviceName,
+                      fileUrl: booking.prescriptionUrl,
+                      fileName: booking.prescriptionFileName || 'Uploaded Prescription',
+                      instructions: '',
+                    },
+                  ]
+                : [];
+            if (rxRecords.length === 0) return null;
+
+            return (
+              <div className="bg-teal-50/70 border border-teal-200 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-extrabold text-teal-950 uppercase tracking-wider flex items-center gap-1.5">
+                    <FileCheck className="w-4 h-4 text-teal-700" />
+                    <span>Attached Physician Prescription (Rx)</span>
+                  </h4>
+                  <span className="text-[10px] font-bold text-teal-900 bg-teal-100 border border-teal-300 px-2.5 py-0.5 rounded-full">
+                    {rxRecords.length} {rxRecords.length === 1 ? 'Document' : 'Documents'}
+                  </span>
+                </div>
+
+                <div className="space-y-3">
+                  {rxRecords.map((rx, idx) => {
+                    const fileUrl = rx.fileUrl || '';
+                    const isImage = Boolean(fileUrl && /\.(jpg|jpeg|png|webp)(\?.*)?$/i.test(fileUrl));
+                    const displayFileName = rx.fileName || rx.medicationName || `Prescription #${idx + 1}`;
+                    return (
+                      <div key={rx.id || idx} className="bg-white rounded-xl border border-teal-200/80 p-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-slate-900 truncate">{displayFileName}</p>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              {rx.medicationName || booking.serviceName}
+                              {rx.instructions ? ` • ${rx.instructions}` : ''}
+                            </p>
+                          </div>
+                          {fileUrl && (
+                            <a
+                              href={fileUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-3 py-1.5 bg-teal-800 hover:bg-teal-900 text-white rounded-xl text-[11px] font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Open Rx</span>
+                            </a>
+                          )}
+                        </div>
+                        {isImage && (
+                          <a href={fileUrl} target="_blank" rel="noopener noreferrer" className="block">
+                            <img
+                              src={fileUrl}
+                              alt={displayFileName}
+                              className="max-h-52 w-full object-contain rounded-xl border border-slate-200 bg-slate-50"
+                            />
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* SECTION 3: VISIT CHECKLIST & STERILE PROTOCOL EXECUTED */}
           <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
             <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-teal-600" />
+              <ShieldCheck className="w-4 h-4 text-emerald-700" />
               <span>Sterile Protocol &amp; Procedure Checklist</span>
             </h4>
 
@@ -540,7 +742,7 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
               <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1">
-                <User className="w-3.5 h-3.5 text-teal-600" /> Patient Details
+                <User className="w-3.5 h-3.5 text-emerald-700" /> Patient Details
               </h4>
               <div className="space-y-1 text-slate-700">
                 <p><strong>Name:</strong> {booking.patientName}</p>
@@ -558,17 +760,44 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
 
             <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
               <h4 className="font-bold text-slate-900 uppercase tracking-wider text-[11px] flex items-center gap-1">
-                <Stethoscope className="w-3.5 h-3.5 text-teal-600" /> Assigned Specialist &amp; Billing
+                <Stethoscope className="w-3.5 h-3.5 text-emerald-700" /> Assigned Specialist, OTP &amp; Billing
               </h4>
               <div className="space-y-1 text-slate-700">
                 <p><strong>Practitioner:</strong> {isPreAcceptance ? 'Provider confirmation in progress' : (booking.providerName || 'Provider will be assigned shortly')}</p>
                 <p><strong>Phone:</strong> {isPreAcceptance ? 'Unlocked upon confirmation' : (booking.maskedCallEnabled ? 'Masked Call Bridge Active' : (booking.providerPhone || 'Assigned on confirmation'))}</p>
+                <p>
+                  <strong>OTP Verification:</strong>{' '}
+                  {booking.otpVerified ? (
+                    <span className="text-emerald-800 font-bold">
+                      Verified ✓{booking.otpVerifiedAt ? ` (${new Date(booking.otpVerifiedAt).toLocaleString()})` : ''}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">Pending bedside OTP check</span>
+                  )}
+                </p>
                 <p><strong>Base Service Fee:</strong> ₹{booking.basePrice}</p>
+                {typeof booking.platformFee === 'number' && booking.platformFee > 0 && (
+                  <p><strong>Platform Fee:</strong> ₹{booking.platformFee}</p>
+                )}
+                {typeof booking.discount === 'number' && booking.discount > 0 && (
+                  <p><strong>Discount:</strong> -₹{booking.discount}</p>
+                )}
                 {booking.addons && booking.addons.length > 0 && (
                   <p><strong>Add-ons:</strong> {booking.addons.map(a => `${a.name} (+₹${a.price})`).join(', ')}</p>
                 )}
                 <p><strong>Payment Method:</strong> {booking.paymentMethod?.toUpperCase()}</p>
-                <p><strong>Total Paid:</strong> <span className="font-bold text-teal-900">₹{booking.totalAmount}</span> ({booking.paymentStatus})</p>
+                <p><strong>Total Paid:</strong> <span className="font-bold text-emerald-900">₹{booking.totalAmount}</span> ({booking.paymentStatus})</p>
+                {isProviderView && (
+                  <p>
+                    <strong>Provider Payout:</strong>{' '}
+                    <span className="font-bold text-emerald-800">
+                      ₹{typeof booking.providerPayout === 'number' ? booking.providerPayout : booking.basePrice || booking.totalAmount}
+                    </span>
+                  </p>
+                )}
+                {booking.cancelReason && (
+                  <p className="text-rose-700"><strong>Cancellation / Outcome:</strong> {booking.cancelReason}</p>
+                )}
                 {booking.emergencyContactPhone && <p><strong>Emergency Contact:</strong> {booking.emergencyContactPhone}</p>}
               </div>
             </div>
@@ -583,7 +812,7 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
           </span>
           <button
             onClick={onClose}
-            className="px-5 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
+            className="px-4 py-1.5 bg-[#084d3e] hover:bg-[#063f33] text-white rounded-xl text-xs font-bold shadow-2xs transition-all cursor-pointer"
           >
             Close Visit Record
           </button>

@@ -1,6 +1,10 @@
 node_modules/
 build/
 dist/
+frontend/dist/
+backend/.venv/
+__pycache__/
+*.pyc
 coverage/
 .DS_Store
 *.log

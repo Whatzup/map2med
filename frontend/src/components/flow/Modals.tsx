@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, MapPin, Plus, Check, Navigation, Loader2, Home, Briefcase, Compass } from 'lucide-react';
 import { useCareX } from '../../context/CareXContext';
+import { api } from '../../api/client';
 
 interface AddressModalProps {
   isOpen: boolean;
@@ -24,6 +25,7 @@ export const AddressModal: React.FC<AddressModalProps> = ({
   const [streetArea, setStreetArea] = useState('');
   const [cityPincode, setCityPincode] = useState('');
   const [newLandmark, setNewLandmark] = useState('');
+  const [detectedCoords, setDetectedCoords] = useState<{ latitude: number; longitude: number } | null>(null);
 
   if (!isOpen) return null;
 
@@ -31,10 +33,10 @@ export const AddressModal: React.FC<AddressModalProps> = ({
   const applyLocationCoordinates = async (
     lat: number, 
     lon: number, 
-    fallbackCity = 'Gurugram', 
-    fallbackRegion = 'NCR', 
-    fallbackPostal = '122002'
+    fallbackCity = '', 
+    fallbackPostal = ''
   ) => {
+    let houseNumber = '';
     let road = '';
     let neighbourhood = '';
     let suburb = '';
@@ -54,6 +56,7 @@ export const AddressModal: React.FC<AddressModalProps> = ({
       if (res.ok) {
         const data = await res.json();
         if (data && data.address) {
+          houseNumber = data.address.house_number || data.address.building || '';
           road = data.address.road || data.address.pedestrian || data.address.residential || '';
           neighbourhood = data.address.neighbourhood || data.address.suburb || '';
           suburb = data.address.suburb || data.address.city_district || '';
@@ -71,11 +74,11 @@ export const AddressModal: React.FC<AddressModalProps> = ({
       console.warn('Nominatim reverse geocode notice:', e);
     }
 
-    // Auto-populate form input fields right below the button
-    const flatNo = road ? `Flat 402, Near ${road}` : `Flat 402, Sector 24`;
-    const street = [neighbourhood || suburb, road].filter(Boolean).join(', ') || `DLF Phase 3`;
-    const cityPin = [city, postal].filter(Boolean).join(' - ') || `${fallbackCity} - ${fallbackPostal}`;
+    const flatNo = [houseNumber, road].filter(Boolean).join(', ');
+    const street = [neighbourhood || suburb, road].filter(Boolean).join(', ');
+    const cityPin = [city, postal].filter(Boolean).join(' - ');
 
+    setDetectedCoords({ latitude: lat, longitude: lon });
     setFlatBuilding(flatNo);
     setStreetArea(street);
     setCityPincode(cityPin);
@@ -86,48 +89,51 @@ export const AddressModal: React.FC<AddressModalProps> = ({
 
     showToast(
       'Location Auto-Detected ✓',
-      `Auto-filled: ${street}, ${city}. Review fields and tap Save.`,
+      city || street
+        ? `Auto-filled: ${[street, city].filter(Boolean).join(', ')}. Review fields and tap Save.`
+        : `Captured coordinates (${lat.toFixed(4)}, ${lon.toFixed(4)}). Complete address details and tap Save.`,
       'success'
     );
   };
 
-  // Resilient Fallback: Query IP Geolocation API if browser GPS is blocked/denied in iframe
+  // Fallback: Query backend IP Geolocation API if browser GPS is blocked/denied in iframe
   const fallbackToIpGeolocation = async () => {
     try {
-      // 1. Try internal backend IP proxy
-      const serverRes = await fetch('/api/geocode/ip');
-      if (serverRes.ok) {
-        const data = await serverRes.json();
-        if (data && data.latitude && data.longitude) {
-          await applyLocationCoordinates(
-            data.latitude, 
-            data.longitude, 
-            data.city || 'Gurugram', 
-            data.region || 'NCR', 
-            data.postal || '122002'
-          );
-          return;
-        }
+      const data = await api.ipGeocode();
+      if (data && data.success && typeof data.latitude === 'number' && typeof data.longitude === 'number') {
+        await applyLocationCoordinates(
+          data.latitude,
+          data.longitude,
+          data.city || '',
+          data.postal || ''
+        );
+        return;
       }
     } catch {}
 
     try {
-      // 2. Try external direct client-side fallback
       const directRes = await fetch('https://ipwho.is/');
       if (directRes.ok) {
         const d = await directRes.json();
-        if (d && d.success) {
-          await applyLocationCoordinates(d.latitude, d.longitude, d.city, d.region, d.postal);
+        if (d && d.success && typeof d.latitude === 'number' && typeof d.longitude === 'number') {
+          await applyLocationCoordinates(d.latitude, d.longitude, d.city || '', d.postal || '');
           return;
         }
       }
     } catch {}
 
-    // 3. Graceful regional default if completely offline
-    await applyLocationCoordinates(28.4595, 77.0266, 'Gurugram', 'NCR', '122002');
+    setDetectedCoords(null);
+    setIsAutoFilled(false);
+    setIsAddingNew(true);
+    setIsDetectingLocation(false);
+    showToast(
+      'Location Unavailable',
+      'Could not auto-detect your GPS or IP location. Please enter your address manually.',
+      'warning'
+    );
   };
 
-  // 2-Step Resilient Location Handler
+  // 2-Step Location Handler
   const handleDetectCurrentLocation = () => {
     setIsDetectingLocation(true);
 
@@ -138,8 +144,7 @@ export const AddressModal: React.FC<AddressModalProps> = ({
           applyLocationCoordinates(latitude, longitude);
         },
         (err) => {
-          // Automatic seamless fallback to IP-based lookup on permission denied / blocked in iframe
-          console.warn('Browser GPS permission restricted/denied, automatically falling back to IP location:', err?.message);
+          console.warn('Browser GPS permission restricted/denied, falling back to IP location:', err?.message);
           fallbackToIpGeolocation();
         },
         { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
@@ -149,16 +154,43 @@ export const AddressModal: React.FC<AddressModalProps> = ({
     }
   };
 
+  const forwardGeocodeAddress = async (query: string): Promise<{ latitude: number; longitude: number } | null> => {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(
+        `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`,
+        { signal: controller.signal }
+      );
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        const items = await res.json();
+        if (Array.isArray(items) && items.length > 0) {
+          const lat = parseFloat(items[0].lat);
+          const lon = parseFloat(items[0].lon);
+          if (Number.isFinite(lat) && Number.isFinite(lon)) {
+            return { latitude: lat, longitude: lon };
+          }
+        }
+      }
+    } catch {}
+    return null;
+  };
+
   const handleSaveNewAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     const parts = [flatBuilding.trim(), streetArea.trim(), cityPincode.trim()].filter(Boolean);
     const fullAddr = parts.join(', ');
     if (!fullAddr) return;
 
+    const coords = detectedCoords || (await forwardGeocodeAddress([streetArea.trim(), cityPincode.trim()].filter(Boolean).join(', ') || fullAddr));
+
     const created = await addSavedAddress({
       label: newLabel,
       address: fullAddr,
       landmark: newLandmark.trim(),
+      latitude: coords?.latitude ?? null,
+      longitude: coords?.longitude ?? null,
       isDefault: savedAddresses.length === 0,
     });
 
@@ -167,6 +199,7 @@ export const AddressModal: React.FC<AddressModalProps> = ({
     setStreetArea('');
     setCityPincode('');
     setNewLandmark('');
+    setDetectedCoords(null);
     setIsAutoFilled(false);
     setIsAddingNew(false);
     onClose();
@@ -398,7 +431,7 @@ export const CallModal: React.FC<{
               <span>{callerName.charAt(0)}</span>
             )}
           </div>
-          <span className="absolute bottom-0 right-0 w-5 h-5 bg-emerald-500 border-2 border-slate-900 rounded-full animate-pulse" />
+          <span className="absolute bottom-0 right-0 w-4 h-4 bg-emerald-500 border-2 border-slate-900 rounded-full" />
         </div>
         <h3 className="text-base font-bold">{callerName}</h3>
         <p className="text-xs text-emerald-400 font-medium mt-0.5">{callerRole} • Connected</p>

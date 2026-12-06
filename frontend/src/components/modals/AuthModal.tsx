@@ -2,9 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useCareX } from '../../context/CareXContext';
 import { UserRole } from '../../types/carex';
 import { Map2MedicLogo } from '../Map2MedicLogo';
+import { api, ApiError } from '../../api/client';
 import { 
   X, 
-  ShieldCheck, 
   Phone, 
   Mail, 
   ArrowRight, 
@@ -38,8 +38,8 @@ export const AuthModal: React.FC = () => {
   // Mode: 'login' or 'signup'
   const [authMode, setAuthMode] = useState<'login' | 'signup'>(authModalInitialMode || 'login');
 
-  // Role: patient | provider | admin
-  const [selectedRole, setSelectedRole] = useState<UserRole>(authModalRole || 'patient');
+  // Role: patient | provider
+  const [selectedRole, setSelectedRole] = useState<UserRole>(authModalRole === 'provider' ? 'provider' : 'patient');
 
   // Login states
   const [loginMethod, setLoginMethod] = useState<'phone' | 'email'>('phone');
@@ -61,8 +61,6 @@ export const AuthModal: React.FC = () => {
   const [licenseNumber, setLicenseNumber] = useState('');
   const [experienceYears, setExperienceYears] = useState('3');
   const [hourlyRate, setHourlyRate] = useState('65');
-  // Admin specific field
-  const [adminOrgCode, setAdminOrgCode] = useState('MAP2MEDIC-BOARD-2026');
   const [isSubmittingSignup, setIsSubmittingSignup] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
 
@@ -98,7 +96,7 @@ export const AuthModal: React.FC = () => {
         setAuthMode(authModalInitialMode);
       }
       if (authModalRole) {
-        setSelectedRole(authModalRole);
+        setSelectedRole(authModalRole === 'provider' ? 'provider' : 'patient');
       }
     }
     prevOpenRef.current = isAuthModalOpen;
@@ -140,15 +138,11 @@ export const AuthModal: React.FC = () => {
     try {
       setIsSigningInGoogle(true);
       const cred = await signInWithPopup(auth, googleAuthProvider);
-      await fetch('/api/users/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          uid: cred.user.uid,
-          email: cred.user.email,
-          name: cred.user.displayName,
-          role: selectedRole
-        })
+      await api.syncUser({
+        uid: cred.user.uid,
+        email: cred.user.email,
+        name: cred.user.displayName,
+        role: selectedRole
       }).catch(err => console.warn('User sync notice:', err));
 
       setActiveRole(selectedRole);
@@ -169,13 +163,14 @@ export const AuthModal: React.FC = () => {
     if (!identifier.trim()) return;
 
     try {
-      const res = await fetch('/api/auth/otp/send', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier, role: selectedRole })
-      });
-
-      if (!res.ok) {
+      const data = await api.sendOtp(identifier, selectedRole);
+      const testOtp = data.otp || '8421';
+      setGeneratedOtp(testOtp);
+      setOtpCode('');
+      setLoginStep('otp');
+      showToast('Verification Code Sent', `Your secure OTP is: ${testOtp}`, 'success');
+    } catch (err: any) {
+      if (err instanceof ApiError && err.status === 404) {
         const errorMsg = 'User is not registered. We pre-filled your mobile/email on the sign up form below.';
         setLoginError(errorMsg);
         showToast('Account Not Found', errorMsg, 'info');
@@ -190,14 +185,11 @@ export const AuthModal: React.FC = () => {
         setAuthMode('signup');
         return;
       }
-
-      const data = await res.json();
-      const testOtp = data.otp || '8421';
-      setGeneratedOtp(testOtp);
-      setOtpCode('');
-      setLoginStep('otp');
-      showToast('Verification Code Sent', `Your secure OTP is: ${testOtp}`, 'success');
-    } catch (err) {
+      if (err instanceof ApiError && err.status === 503) {
+        setLoginError('Database Connection Error / Service Unavailable');
+        showToast('Service Unavailable', 'Database Connection Error / Service Unavailable', 'error');
+        return;
+      }
       console.warn('Backend send OTP warning:', err);
       const testOtp = '8421';
       setGeneratedOtp(testOtp);
@@ -246,18 +238,7 @@ export const AuthModal: React.FC = () => {
         age: calculatedSignupAge,
       };
 
-      const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || 'Failed to complete registration');
-      }
-
-      const responseData = await res.json();
+      const responseData = await api.registerUser(payload);
       const u = responseData.user;
       const prov = responseData.provider;
 
@@ -325,11 +306,11 @@ export const AuthModal: React.FC = () => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
-      className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-900/70"
+      className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center sm:p-4 bg-slate-900/70 backdrop-blur-xs"
     >
       <div 
         ref={modalContentRef} 
-        className="relative bg-white rounded-t-3xl shadow-2xl max-w-[430px] w-full border-t border-slate-200 overflow-y-auto max-h-[92vh] flex flex-col pb-safe"
+        className="relative bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl max-w-full sm:max-w-lg w-full border-t sm:border border-slate-200 overflow-y-auto max-h-[92vh] flex flex-col pb-safe"
       >
         {/* Top Pull Handle Indicator for Mobile Bottom Sheet */}
         <div className="w-12 h-1.5 bg-slate-300 rounded-full mx-auto my-2 shrink-0 sm:hidden" />
@@ -364,8 +345,8 @@ export const AuthModal: React.FC = () => {
             {loginStep === 'otp'
               ? `Enter the 4-digit verification code sent to ${identifier || 'your device'}.`
               : authMode === 'login' 
-              ? 'Access your home visit appointments, clinical dispatches, or medical governance.' 
-              : 'Join as a patient, certified healthcare specialist, or medical board administrator.'}
+              ? 'Access your home visit appointments or clinical dispatches.' 
+              : 'Join as a patient or certified healthcare specialist.'}
           </p>
 
           {/* MODE TOGGLE TABS: LOGIN vs SIGN UP (Hidden during OTP step for maximum clarity and compactness) */}
@@ -404,13 +385,13 @@ export const AuthModal: React.FC = () => {
 
         {/* Modal Scrollable Body */}
         <div className="p-4 sm:p-6">
-          {/* THREE ROLE SELECTION CARDS - ONLY SHOWN IN INPUT / SIGNUP STEP */}
+          {/* TWO ROLE SELECTION CARDS - ONLY SHOWN IN INPUT / SIGNUP STEP */}
           {loginStep !== 'otp' ? (
             <div className="mb-5">
               <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-2 block">
                 1. Choose Account Type
               </label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
                   onClick={() => setSelectedRole('patient')}
@@ -438,20 +419,6 @@ export const AuthModal: React.FC = () => {
                   <p className="text-xs font-bold">Care Provider</p>
                   <p className="text-[10px] text-slate-400">Clinicians</p>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => setSelectedRole('admin')}
-                  className={`p-2.5 rounded-xl border text-center transition-all cursor-pointer ${
-                    selectedRole === 'admin' 
-                      ? 'border-purple-500 bg-purple-50 text-purple-900 shadow-xs ring-1 ring-purple-500' 
-                      : 'border-slate-200 hover:bg-slate-50 text-slate-600'
-                  }`}
-                >
-                  <ShieldCheck className="w-4 h-4 mx-auto mb-1 text-purple-600" />
-                  <p className="text-xs font-bold">Admin</p>
-                  <p className="text-[10px] text-slate-400">Review Board</p>
-                </button>
               </div>
             </div>
           ) : (
@@ -460,10 +427,9 @@ export const AuthModal: React.FC = () => {
               <div className="flex items-center gap-2">
                 <span className="text-slate-500">Signing in as:</span>
                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                  selectedRole === 'patient' ? 'bg-emerald-100 text-emerald-800' :
-                  selectedRole === 'provider' ? 'bg-teal-100 text-teal-800' : 'bg-purple-100 text-purple-800'
+                  selectedRole === 'provider' ? 'bg-teal-100 text-teal-800' : 'bg-emerald-100 text-emerald-800'
                 }`}>
-                  {selectedRole === 'patient' ? 'Patient' : selectedRole === 'provider' ? 'Care Provider' : 'Admin'}
+                  {selectedRole === 'provider' ? 'Care Provider' : 'Patient'}
                 </span>
                 <span className="text-slate-400">•</span>
                 <span className="text-slate-700 font-mono text-xs truncate max-w-[140px]">{identifier}</span>
@@ -798,7 +764,7 @@ export const AuthModal: React.FC = () => {
                     type="text"
                     value={signupAddress}
                     onChange={(e) => setSignupAddress(e.target.value)}
-                    placeholder="742 Evergreen Terrace, Springfield, IL"
+                    placeholder="Flat 4B, Sector 14, Gurugram"
                     className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white text-slate-800"
                   />
                 </div>
@@ -891,27 +857,6 @@ export const AuthModal: React.FC = () => {
                 </div>
               )}
 
-              {/* ROLE SPECIFIC: ADMIN FIELDS */}
-              {selectedRole === 'admin' && (
-                <div className="p-3 bg-purple-50/60 rounded-xl border border-purple-200 space-y-2">
-                  <span className="text-[10px] font-bold text-purple-800 uppercase tracking-wider block">
-                    Medical Board Governance Authorization
-                  </span>
-                  <div>
-                    <label className="text-xs font-bold text-slate-700 mb-1 block">
-                      Health Authority Verification Passcode
-                    </label>
-                    <input
-                      type="text"
-                      value={adminOrgCode}
-                      onChange={(e) => setAdminOrgCode(e.target.value)}
-                      placeholder="MAP2MEDIC-BOARD-2026"
-                      className="w-full py-2 px-3 bg-white border border-slate-200 rounded-xl text-xs font-mono"
-                    />
-                  </div>
-                </div>
-              )}
-
               {/* Submit Registration Button */}
               <button
                 type="submit"
@@ -922,11 +867,9 @@ export const AuthModal: React.FC = () => {
                 <span>
                   {isSubmittingSignup 
                     ? 'Saving to Database...' 
-                    : selectedRole === 'patient' 
-                      ? 'Create Free Patient Account' 
-                      : selectedRole === 'provider' 
-                        ? 'Submit Provider Application' 
-                        : 'Register Administrator Account'}
+                    : selectedRole === 'provider' 
+                      ? 'Submit Provider Application' 
+                      : 'Create Free Patient Account'}
                 </span>
               </button>
 

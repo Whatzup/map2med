@@ -1,4 +1,4 @@
-import { FlowCartItem, FlowServiceItem, FlowSpecialist, FlowServiceProgressItem } from '../types/flowTypes';
+import { FlowCartItem, FlowServiceItem } from '../types/flowTypes';
 
 export const POPULAR_CATEGORIES = [
   { id: 'injections', name: 'Injections', icon: 'syringe', color: 'bg-emerald-50 text-emerald-700' },
@@ -220,49 +220,11 @@ export const INITIAL_CART_ITEMS: FlowCartItem[] = [
   }
 ];
 
-export const ASSIGNED_SPECIALIST: FlowSpecialist = {
-  name: 'Priya Nair',
-  role: 'Senior Registered Nurse (RN)',
-  rating: 4.95,
-  reviewCount: 188,
-  experience: '7+ years',
-  phone: '+91 98102 34567',
-  avatarUrl: 'https://images.unsplash.com/photo-1594824813587-6e6955745129?auto=format&fit=crop&q=80&w=256',
-  vehicle: 'Hero Electric Optima (Green)',
-  plateNumber: 'HR-26-EM-4821',
-  distance: '1.2 km away',
-  etaMinutes: 18
-};
-
-export const INITIAL_SERVICE_PROGRESS: FlowServiceProgressItem[] = [
-  {
-    id: 'sp-1',
-    title: 'Injection Administration',
-    category: 'injections',
-    status: 'in_progress',
-    timeEstimate: 'Started 3 mins ago'
-  },
-  {
-    id: 'sp-2',
-    title: 'Lab Test (Blood)',
-    category: 'lab',
-    status: 'pending',
-    timeEstimate: 'Next in sequence'
-  },
-  {
-    id: 'sp-3',
-    title: 'Physio Session',
-    category: 'physio',
-    status: 'pending',
-    timeEstimate: 'Awaiting completion of vitals'
-  }
-];
-
 export const MATCHING_CRITERIA = [
   {
     id: 'skills',
     title: 'Skills & Expertise',
-    desc: 'Matching certified nursing & phlebotomy specialists',
+    desc: 'Matching certified nursing & clinical care specialists',
     icon: 'badge-check'
   },
   {
@@ -274,7 +236,7 @@ export const MATCHING_CRITERIA = [
   {
     id: 'distance',
     title: 'Distance',
-    desc: 'Finding the nearest available care specialists in DLF 3',
+    desc: 'Finding the nearest available care specialists nearby',
     icon: 'map-pin'
   },
   {

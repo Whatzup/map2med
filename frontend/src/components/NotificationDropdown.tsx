@@ -126,9 +126,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ isOp
     markNotificationRead(n.id);
     onClose();
     if (activeRole === 'provider') {
-      setActiveTab('provider-portal');
-    } else if (activeRole === 'admin') {
-      setActiveTab('admin-portal');
+      setActiveTab(n.bookingId ? 'provider-visits' : 'provider-notifications');
     } else {
       setActiveTab('patient-portal');
     }
@@ -254,7 +252,7 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ isOp
                     onClick={() => handleOpenRelevantPortal(notif)}
                     className="text-[10px] text-teal-700 hover:text-teal-800 font-bold inline-flex items-center gap-0.5 cursor-pointer"
                   >
-                    <span>View in Portal</span>
+                    <span>{activeRole === 'provider' ? 'View in My Visits' : 'View in Portal'}</span>
                     <ChevronRight className="w-3 h-3" />
                   </button>
 
@@ -283,11 +281,11 @@ export const NotificationDropdown: React.FC<NotificationDropdownProps> = ({ isOp
         <button
           onClick={() => {
             onClose();
-            setActiveTab(activeRole === 'patient' ? 'patient-portal' : activeRole === 'provider' ? 'provider-portal' : 'admin-portal');
+            setActiveTab(activeRole === 'provider' ? 'provider-notifications' : 'patient-portal');
           }}
           className="text-xs font-bold text-teal-800 hover:text-teal-950 inline-flex items-center gap-1 cursor-pointer"
         >
-          <span>Open Full Dashboard</span>
+          <span>{activeRole === 'provider' ? 'All Notifications' : 'Open Full Dashboard'}</span>
           <ExternalLink className="w-3 h-3" />
         </button>
       </div>

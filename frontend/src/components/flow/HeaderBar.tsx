@@ -1,5 +1,5 @@
 import React from 'react';
-import { MapPin, Phone, ChevronDown, Plus } from 'lucide-react';
+import { MapPin, Phone, ChevronDown } from 'lucide-react';
 import { useCareX } from '../../context/CareXContext';
 
 interface HeaderBarProps {
@@ -13,7 +13,6 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   currentAddress,
   onAddressClick,
   onCallSupportClick,
-  compact = false
 }) => {
   const { isLoggedIn, selectedAddress, deliveryAddress, openAuthModal } = useCareX();
 
@@ -31,42 +30,40 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   };
 
   return (
-    <header className="px-4 py-2.5 bg-white border-b border-slate-100 flex items-center justify-between gap-2 select-none">
+    <header className="sticky top-0 z-30 px-3 sm:px-5 py-2 bg-white/90 backdrop-blur-md border-b border-slate-200/70 flex items-center justify-between gap-2 select-none">
       {/* Left: Delivery Location */}
-      <div
+      <button
+        type="button"
         onClick={handleHeaderLocationClick}
-        className="flex items-start gap-2 cursor-pointer hover:opacity-85 transition-opacity max-w-[65%]"
+        className="flex items-center gap-2.5 cursor-pointer hover:opacity-85 active:scale-[0.98] transition-all duration-200 ease-out min-h-[44px] max-w-[66%] text-left"
       >
-        <div className="w-7 h-7 rounded-full bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0 mt-0.5 border border-emerald-100">
-          <MapPin className="w-4 h-4 text-emerald-700" />
+        <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0 border border-teal-200/60">
+          <MapPin className="w-4 h-4 text-teal-700" />
         </div>
-        <div className="flex flex-col text-left overflow-hidden">
-          <div className="flex items-center gap-1">
-            <span className="text-[10px] text-slate-500 font-medium">Delivering to</span>
-          </div>
+        <div className="flex flex-col min-w-0">
           <div className="flex items-center gap-1 font-bold text-slate-900 text-xs tracking-tight">
             <span className="uppercase">{activeLabel}</span>
-            <ChevronDown className="w-3 h-3 text-slate-600 shrink-0" />
+            <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
           </div>
-          <div className="flex items-center gap-1 text-[10px] text-slate-500 truncate">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
-            <span className="truncate">{activeAddressText || 'BIS DLF Phase 5, Gurugram'}</span>
-          </div>
+          <span className="text-[11px] text-slate-500 truncate">
+            {activeAddressText || 'Select delivery address'}
+          </span>
         </div>
-      </div>
+      </button>
 
       {/* Right: 1-800-MAP2MEDIC Hotline */}
       <button
+        type="button"
         onClick={onCallSupportClick}
-        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200/80 text-[10px] font-bold transition-all shadow-2xs active:scale-95 shrink-0"
+        className="flex items-center gap-2 px-3 min-h-[40px] rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200/70 text-[11px] font-bold transition-all duration-200 ease-out active:scale-[0.97] shrink-0 cursor-pointer"
         title="Call 1-800-MAP2MEDIC"
       >
-        <div className="w-4 h-4 rounded-full bg-emerald-700 text-white flex items-center justify-center">
-          <Phone className="w-2.5 h-2.5" />
+        <div className="w-6 h-6 rounded-lg bg-teal-700 text-white flex items-center justify-center shrink-0">
+          <Phone className="w-3 h-3" />
         </div>
-        <div className="flex flex-col text-left leading-tight">
-          <span className="text-[8px] font-normal text-emerald-700">1-800-</span>
-          <span className="text-[9px] font-bold tracking-tight">MAP2MEDIC</span>
+        <div className="flex flex-col text-left leading-none">
+          <span className="text-[9px] font-medium text-teal-700">24/7 Care</span>
+          <span className="text-[10px] font-bold tracking-tight mt-0.5">MAP2MEDIC</span>
         </div>
       </button>
     </header>

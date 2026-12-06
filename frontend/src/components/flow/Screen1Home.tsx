@@ -1,39 +1,35 @@
 import React, { useState, useMemo } from 'react';
-import { 
-  Search, 
-  SlidersHorizontal, 
-  ChevronRight, 
-  CheckCircle2, 
-  ShieldCheck, 
-  Plus, 
-  ArrowRight, 
-  X, 
+import {
+  Search,
+  ChevronRight,
+  ShieldCheck,
+  Plus,
+  ArrowRight,
+  X,
   Check,
   Clock,
   HelpCircle,
-  Sparkles,
-  Info
+  Info,
+  AlertCircle,
+  RotateCcw,
+  Navigation,
+  Activity
 } from 'lucide-react';
 import { HeaderBar } from './HeaderBar';
-import { ALL_SERVICES_CATALOG, POPULAR_CATEGORIES } from '../../data/flowMockData';
 import { ServiceItem as FlowServiceItem } from '../../types/flowTypes';
 import { Booking } from '../../types/carex';
 import { useCareX } from '../../context/CareXContext';
 import {
+  MediaThumb,
+  CARE_IMAGE_ASSETS,
   InjectionsCategoryIcon,
   WoundCareCategoryIcon,
   VitalsCategoryIcon,
   LabTestsCategoryIcon,
   PhysioCategoryIcon,
   ElderCareCategoryIcon,
-  InjectionProcedureIllustration,
-  IVDripProcedureIllustration,
-  VaccineProcedureIllustration,
-  IMIProcedureIllustration,
-  BloodSampleIllustration,
-  PhysioIllustration,
-  WoundCareProcedureIllustration
 } from './MedicalIllustrations';
+import { SubcategoryMacroVisual } from './SubcategoryMacroVisual';
 
 interface Screen1HomeProps {
   onSelectService?: (service: FlowServiceItem) => void;
@@ -49,135 +45,123 @@ interface Screen1HomeProps {
   deliveryAddress?: string;
 }
 
+// Feature flag: enable Tele category and 24/7 Doctor Tele-Consults
+export const ENABLE_TELE_CATEGORY = true;
+
+const isTeleCategory = (categoryCode?: string, title?: string): boolean => {
+  const code = (categoryCode || '').trim().toLowerCase();
+  const label = (title || '').trim().toLowerCase();
+  return code === 'emergency_consult' || code === 'tele' || label === 'tele';
+};
+
 export const Screen1Home: React.FC<Screen1HomeProps> = ({
-  onSelectService,
-  onViewServiceDetails,
   onNavigateToCart,
   onNavigateToTracking,
   onAddressClick,
   onCallSupportClick,
-  onTabChange,
-  cartCount = 0,
   hasActiveBooking = false,
   activeBooking = null,
   deliveryAddress
 }) => {
-  const { services: dbServices, categories: dbCategories, isLoadingDb, cartItems, addToCart, showToast } = useCareX();
+  const { services: dbServices, categories: dbCategories, isLoadingDb, dbError, refreshData, cartItems, addToCart, showToast } = useCareX();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('clinical_procedures');
   const [expandedServiceId, setExpandedServiceId] = useState<string | null>(null);
 
-  // Dynamic Categories List from DB or Fallback
+  // Dynamic Categories List strictly from MySQL (excluding Tele while disabled)
   const categoriesList = useMemo(() => {
     if (dbCategories && dbCategories.length > 0) {
-      return dbCategories.map(c => ({
-        id: c.categoryCode,
-        code: c.categoryCode,
-        name: c.consumerGroupTitle || c.name || c.title,
-        title: c.consumerGroupTitle || c.title,
-        subtitle: c.consumerGroupSubtitle || c.description,
-        iconSlug: c.iconSlug
-      }));
+      return dbCategories
+        .filter(c => ENABLE_TELE_CATEGORY || !isTeleCategory(c.categoryCode, c.consumerGroupTitle || c.name || c.title))
+        .map(c => ({
+          id: c.categoryCode,
+          code: c.categoryCode,
+          name: c.consumerGroupTitle || c.name || c.title,
+          title: c.consumerGroupTitle || c.title,
+          subtitle: c.consumerGroupSubtitle || c.description,
+          iconSlug: c.iconSlug
+        }));
     }
-    return [
-      { id: 'emergency_consult', code: 'emergency_consult', name: 'Emergency & SOS', title: 'Emergency & Teleconsultation', iconSlug: 'ic_emergency_sos' },
-      { id: 'clinical_procedures', code: 'clinical_procedures', name: 'Nurse Visits', title: 'Nurse Visits & Medical Procedures', iconSlug: 'ic_clinical_proc' },
-      { id: 'daily_attendant', code: 'daily_attendant', name: 'Elder & Daily Care', title: 'Elder Care & Daily Attendant', iconSlug: 'ic_daily_care' },
-      { id: 'recovery_physio', code: 'recovery_physio', name: 'Post-Op & Physio', title: 'Post-Surgery Recovery & Rehab', iconSlug: 'ic_recovery_physio' },
-      { id: 'diagnostics_pharmacy', code: 'diagnostics_pharmacy', name: 'Lab Tests & Meds', title: 'Lab Tests, Medicines & Hospital Help', iconSlug: 'ic_diagnostics_addons' }
-    ];
+    return [];
   }, [dbCategories]);
 
-  // 3D Category Icon Renderer
+  // Image-Driven Category Renderer
   const renderCategoryIcon = (catCode: string) => {
     switch (catCode) {
       case 'emergency_consult':
       case 'ic_emergency_sos':
-        return <InjectionsCategoryIcon size={40} />;
+        return <VitalsCategoryIcon fullBleed />;
       case 'clinical_procedures':
       case 'ic_clinical_proc':
       case 'injections':
-        return <InjectionsCategoryIcon size={40} />;
+        return <InjectionsCategoryIcon fullBleed />;
       case 'daily_attendant':
       case 'ic_daily_care':
       case 'elder':
-        return <ElderCareCategoryIcon size={40} />;
+        return <ElderCareCategoryIcon fullBleed />;
       case 'recovery_physio':
       case 'ic_recovery_physio':
       case 'physio':
-        return <PhysioCategoryIcon size={40} />;
+        return <PhysioCategoryIcon fullBleed />;
       case 'diagnostics_pharmacy':
       case 'ic_diagnostics_addons':
       case 'lab':
-        return <LabTestsCategoryIcon size={40} />;
+        return <LabTestsCategoryIcon fullBleed />;
       case 'wound':
-        return <WoundCareCategoryIcon size={40} />;
+        return <WoundCareCategoryIcon fullBleed />;
       case 'vitals':
-        return <VitalsCategoryIcon size={40} />;
+        return <VitalsCategoryIcon fullBleed />;
       default:
-        return <InjectionsCategoryIcon size={40} />;
+        return <InjectionsCategoryIcon fullBleed />;
     }
   };
 
-  // Procedure Illustration Renderer
-  const renderProcedureIllustration = (serv?: FlowServiceItem | null, heightSize = 48) => {
-    if (!serv) return <InjectionProcedureIllustration size={heightSize} />;
-    const cat = (serv.category || '').toLowerCase();
-    const title = (serv.title || '').toLowerCase();
-    const id = (serv.id || '').toLowerCase();
+  // Subcategory Macro Visual Renderer (tight close-up clinical action visuals)
+  const renderProcedureIllustration = (serv?: FlowServiceItem | null) => (
+    <SubcategoryMacroVisual
+      serviceId={serv?.id}
+      category={serv?.category}
+      title={serv?.title}
+    />
+  );
 
-    if (cat === 'recovery_physio' || cat === 'physio' || title.includes('physio') || title.includes('rehab')) {
-      return <PhysioIllustration size={heightSize} />;
-    }
-    if (cat === 'diagnostics_pharmacy' || cat === 'lab' || title.includes('lab') || title.includes('blood') || title.includes('cbc') || title.includes('sample')) {
-      return <BloodSampleIllustration size={heightSize} />;
-    }
-    if (cat === 'wound' || title.includes('wound') || title.includes('dressing') || title.includes('stitches') || title.includes('suture') || title.includes('ulcer') || title.includes('debridement')) {
-      return <WoundCareProcedureIllustration size={heightSize} />;
-    }
-    if (id.includes('iv') || title.includes('iv') || title.includes('drip') || title.includes('saline')) {
-      return <IVDripProcedureIllustration size={heightSize} />;
-    }
-    if (title.includes('vaccin') || title.includes('dose')) {
-      return <VaccineProcedureIllustration size={heightSize} />;
-    }
-    if (id.includes('im') || title.includes('im ') || title.includes('injection')) {
-      return <IMIProcedureIllustration size={heightSize} />;
-    }
-    return <InjectionProcedureIllustration size={heightSize} />;
-  };
-
-  // Convert DB services into FlowServiceItems
+  // Convert DB services into FlowServiceItems (strictly live MySQL, zero mock fallback)
   const catalogList: FlowServiceItem[] = useMemo(() => {
     if (dbServices && dbServices.length > 0) {
-      return dbServices.map(s => ({
-        id: s.id,
-        title: s.laymanTitle || s.name || 'Healthcare Service',
-        subtitle: s.laymanSubtitle || s.subCategoryName || 'Home Visit Care',
-        laymanTitle: s.laymanTitle,
-        laymanSubtitle: s.laymanSubtitle,
-        consumerGroupTitle: s.consumerGroupTitle,
-        searchSynonyms: s.searchSynonyms,
-        price: s.price,
-        unit: s.baseAmountLabel?.replace('per ', '') || 'visit',
-        category: s.categoryCode || s.category || 'clinical_procedures',
-        imageType: s.id.includes('iv')
-          ? 'iv-drip'
-          : s.id.includes('vac')
-          ? 'vaccine'
-          : s.id.includes('im')
-          ? 'im-injection'
-          : s.id.includes('blood') || s.id.includes('lab') || s.categoryCode === 'diagnostics_pharmacy'
-          ? 'blood-test'
-          : s.id.includes('physio') || s.categoryCode === 'recovery_physio'
-          ? 'physio'
-          : 'injection',
-        duration: s.duration || '30 mins',
-        description: s.description,
-        includes: s.includes
-      }));
+      return dbServices
+        .filter(s => ENABLE_TELE_CATEGORY || !isTeleCategory(s.categoryCode || s.category, s.consumerGroupTitle))
+        .map(s => ({
+          id: s.id,
+          title: s.laymanTitle || s.name || 'Healthcare Service',
+          subtitle: s.laymanSubtitle || s.subCategoryName || 'Home Visit Care',
+          laymanTitle: s.laymanTitle,
+          laymanSubtitle: s.laymanSubtitle,
+          consumerGroupTitle: s.consumerGroupTitle,
+          searchSynonyms: s.searchSynonyms,
+          price: s.price,
+          unit: s.baseAmountLabel?.replace('per ', '') || 'visit',
+          category: s.categoryCode || s.category || 'clinical_procedures',
+          imageType: s.id.includes('wound') || (s.laymanTitle || s.name || '').toLowerCase().includes('wound')
+            ? 'wound'
+            : s.id.includes('iv')
+            ? 'iv-drip'
+            : s.id.includes('vac')
+            ? 'vaccine'
+            : s.id.includes('im')
+            ? 'im-injection'
+            : s.id.includes('blood') || s.id.includes('lab') || s.categoryCode === 'diagnostics_pharmacy'
+            ? 'blood-test'
+            : s.id.includes('physio') || s.categoryCode === 'recovery_physio'
+            ? 'physio'
+            : s.categoryCode === 'daily_attendant'
+            ? 'elder'
+            : 'injection',
+          duration: s.duration || '30 mins',
+          description: s.description,
+          includes: s.includes
+        }));
     }
-    return ALL_SERVICES_CATALOG;
+    return [];
   }, [dbServices]);
 
   // Filter services by search or category
@@ -205,8 +189,6 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
     const s = (activeBooking?.status || '').toLowerCase();
     if (s === 'in_progress' || s === 'service_started' || s === 'awaiting_completion_confirmation') {
       onNavigateToTracking?.(5);
-    } else if (['requested', 'searching', 'assigning', 'awaiting_provider_approval', 'reassigning', 'provider_cancelled', 'pending', 'no_provider_available'].includes(s)) {
-      onNavigateToTracking?.(3);
     } else {
       onNavigateToTracking?.(4);
     }
@@ -214,210 +196,198 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
 
   const totalCartCount = cartItems.reduce((acc, i) => acc + i.quantity, 0);
   const activeStatusLower = (activeBooking?.status || '').toLowerCase();
+  const hasCurrentVisitBanner = Boolean(
+    hasActiveBooking && activeBooking && !['completed', 'cancelled'].includes(activeStatusLower)
+  );
   const isBannerPreAcceptance = ['requested', 'searching', 'assigning', 'awaiting_provider_approval', 'reassigning', 'provider_cancelled', 'pending', 'no_provider_available'].includes(activeStatusLower);
   const isBannerExhausted = activeStatusLower === 'no_provider_available';
 
+  const currentVisitStatusLabel = (() => {
+    if (isBannerExhausted) return 'No Providers Available';
+    if (isBannerPreAcceptance) {
+      return activeBooking?.assignmentMode === 'MANUAL'
+        ? 'Awaiting Chosen Specialist'
+        : 'Confirming Specialist';
+    }
+    if (activeStatusLower === 'in_progress' || activeStatusLower === 'service_started' || activeStatusLower === 'awaiting_completion_confirmation') {
+      return 'Care In Progress';
+    }
+    if (activeStatusLower === 'arrived' || activeStatusLower === 'arriving') {
+      return 'Arrived at Doorstep';
+    }
+    if (activeStatusLower === 'enroute' || activeStatusLower === 'en_route' || activeStatusLower === 'on_the_way') {
+      return 'Specialist En Route';
+    }
+    return 'Visit Confirmed';
+  })();
+
   return (
-    <div className="flex-1 flex flex-col bg-[#f8faf9] text-slate-800 text-left relative min-h-screen">
+    <div className="flex-1 flex flex-col bg-[#f6f8f7] text-slate-900 text-left relative min-h-screen">
       {/* Top Header */}
-      <HeaderBar 
-        currentAddress={deliveryAddress} 
-        onAddressClick={onAddressClick} 
-        onCallSupportClick={onCallSupportClick} 
+      <HeaderBar
+        currentAddress={deliveryAddress}
+        onAddressClick={onAddressClick}
+        onCallSupportClick={onCallSupportClick}
       />
 
       {/* Scrollable Content */}
-      <div className="flex-1 overflow-y-auto px-3 py-2 space-y-2.5 scrollbar-thin pb-24">
-        {/* Active Visit Banner ONLY IF active booking exists */}
-        {hasActiveBooking && activeBooking && !['completed', 'cancelled'].includes(activeStatusLower) ? (
-          <div className={`relative overflow-hidden rounded-2xl text-white p-3 shadow-lg border animate-in fade-in duration-200 ${
-            isBannerExhausted
-              ? 'bg-gradient-to-r from-amber-800 via-amber-900 to-rose-900 border-amber-600'
-              : 'bg-gradient-to-r from-[#064e3b] via-[#065f46] to-[#047857] border-emerald-800'
-          }`}>
-            <div className="relative z-10 pr-28">
-              <span className="text-[9.5px] tracking-wider text-emerald-200/90 font-mono font-medium uppercase block">
-                REF #{activeBooking.id.replace(/^booking-/, '')}
-              </span>
+      <div className={`flex-1 overflow-y-auto px-3 sm:px-5 py-3.5 space-y-4 ${hasCurrentVisitBanner ? 'pb-40' : 'pb-24'}`}>
 
-              <div className="flex items-center gap-1 mt-0.5">
-                <h2 className="text-xs font-extrabold tracking-tight">
-                  {isBannerExhausted
-                    ? 'No Providers Available'
-                    : isBannerPreAcceptance
-                    ? 'Confirming Care Provider...'
-                    : 'Visit Confirmed'}
-                </h2>
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 fill-emerald-300/30" />
-              </div>
-
-              <p className="text-[10px] text-emerald-100 font-medium mt-0.5 truncate max-w-[190px]">
-                {isBannerExhausted
-                  ? 'All specialists busy • Tap to retry dispatch'
-                  : isBannerPreAcceptance
-                  ? (activeBooking.statusMessage || 'Finding and confirming your care provider...')
-                  : `${activeBooking.providerName || 'Care Specialist'} • ${
-                      activeStatusLower === 'in_progress' || activeStatusLower === 'service_started'
-                        ? 'Care Underway'
-                        : activeStatusLower === 'accepted' || activeStatusLower === 'assigned'
-                        ? 'Confirmed & Preparing'
-                        : activeStatusLower === 'arrived' || activeStatusLower === 'arriving'
-                        ? 'Arrived at Doorstep'
-                        : 'On the way'
-                    }`}
+        {/* Editorial Hero Card */}
+        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-teal-900 via-teal-800 to-emerald-800 text-white p-4 sm:p-5 shadow-md">
+          <div className="flex items-center justify-between gap-3">
+            <div className="space-y-1 flex-1 min-w-0">
+              <p className="text-[11px] font-semibold text-emerald-200 uppercase tracking-wider">
+                Doorstep Care • 18 Min ETA
               </p>
-
-              <button
-                onClick={handleTrackBookingClick}
-                className="mt-2 inline-flex items-center gap-1 bg-white hover:bg-emerald-50 text-emerald-900 text-[9.5px] font-bold px-2.5 py-1 rounded-full shadow-xs transition-all active:scale-95 cursor-pointer"
-              >
-                <span>{isBannerExhausted ? 'Retry Dispatch' : isBannerPreAcceptance ? 'View Dispatch Status' : 'Track Visit'}</span>
-                <ChevronRight className="w-3 h-3 text-emerald-900" />
-              </button>
-            </div>
-
-            <div className="absolute right-2 bottom-1 pointer-events-none flex items-center justify-end">
-              <div className="relative w-20 h-22 rounded-xl overflow-hidden border border-white/20 shadow-xl bg-gradient-to-t from-emerald-950/70 via-transparent to-transparent backdrop-blur-xs p-1 flex items-center justify-center">
-                <img 
-                  src="/assets/ui/hero_doctor_seamless.jpg" 
-                  alt="Care Specialist Doctor" 
-                  className="w-full h-full object-contain object-bottom select-none"
-                />
-              </div>
-            </div>
-          </div>
-        ) : null}
-
-        {/* Promotional Green Tile Above Search Bar (App Intro Banner) */}
-        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#022c22] via-[#064e3b] to-[#047857] text-white p-3 shadow-md border border-emerald-700/80 animate-in fade-in duration-300 select-none">
-          <div className="flex items-center justify-between gap-2 relative z-10">
-            <div className="space-y-0.5 max-w-[72%]">
-              <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-[8.5px] font-bold tracking-wide uppercase">
-                <Sparkles className="w-2.5 h-2.5 text-emerald-300 animate-pulse shrink-0" />
-                <span>India's #1 On-Demand Healthcare</span>
-              </div>
-              <h2 className="text-[11.5px] font-black tracking-tight text-white leading-snug">
-                India's Trusted On-Demand Clinical Care at Home
+              <h2 className="text-base sm:text-xl font-bold tracking-tight text-white leading-snug">
+                Certified Nursing &amp; Clinical Visits at Home
               </h2>
-              <p className="text-[9.5px] text-emerald-100/90 font-medium leading-tight">
-                Verified RNs &amp; Paramedics at Your Doorstep in <span className="font-extrabold text-emerald-300">18 Mins</span>. Single-use sterile kits.
+              <p className="text-xs text-teal-100/85 line-clamp-1">
+                Verified clinicians with sealed single-use sterile kits.
               </p>
             </div>
-
-            {/* Animated Medical Badge/Emblem */}
-            <div className="w-11 h-11 rounded-2xl bg-emerald-900/70 border border-emerald-400/30 flex items-center justify-center shrink-0 shadow-inner relative overflow-hidden">
-              <div className="absolute inset-0 bg-emerald-400/20 rounded-2xl animate-ping opacity-25"></div>
-              <ShieldCheck className="w-6 h-6 text-emerald-300 drop-shadow-xs relative z-10" />
-            </div>
+            <MediaThumb
+              src={CARE_IMAGE_ASSETS.nurseIv}
+              alt="Registered Nurse Home Care"
+              aspectClass="aspect-[4/3]"
+              className="w-24 sm:w-32 shrink-0 rounded-xl ring-1 ring-white/20 shadow-sm"
+            />
           </div>
-          <div className="absolute -right-4 -bottom-6 w-20 h-20 rounded-full bg-emerald-400/10 blur-xl pointer-events-none"></div>
         </div>
 
         {/* Search Bar */}
         <div className="relative flex items-center">
-          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
+          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search injections, dressing, checkups..."
-            className="w-full bg-white border border-slate-200/90 rounded-xl pl-8 pr-9 py-1.5 text-xs placeholder:text-slate-400 text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 shadow-2xs font-medium"
+            placeholder="Search injections, dressing, vitals..."
+            className="w-full bg-white border border-slate-200 rounded-2xl pl-10 pr-10 min-h-[44px] py-2 text-sm placeholder:text-slate-400 text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600 shadow-2xs"
           />
-          {searchQuery ? (
+          {searchQuery && (
             <button
+              type="button"
               onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+              aria-label="Clear search"
+              className="absolute right-2 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700 cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          ) : (
-            <button
-              className="absolute right-2.5 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
-              title="Filter options"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           )}
         </div>
 
-        {/* 1. Category Cards with Attached Images for Physio, Injections & Wound Care */}
-        <section>
-          <div className="flex items-center justify-between mb-1">
-            <h3 className="text-xs font-extrabold text-slate-900 tracking-tight">What do you need today?</h3>
+        {/* 1. Care Categories: Full-Bleed Rounded Square Photo Tiles in Single Row */}
+        <section className="space-y-2">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm sm:text-base font-bold text-slate-900">Care Categories</h3>
+            <span className="text-[11px] font-medium text-slate-500">{categoriesList.length} specialties</span>
           </div>
 
-          <div className="grid grid-cols-5 gap-1.5">
+          <div className="grid grid-flow-col auto-cols-fr gap-2 sm:gap-3 w-full">
             {categoriesList.map((cat) => {
               const catCode = cat.code || cat.id;
               const isSelected = selectedCategory === catCode && !searchQuery;
               return (
                 <button
                   key={catCode}
+                  type="button"
                   onClick={() => {
                     setSelectedCategory(catCode);
                     setSearchQuery('');
                   }}
-                  className={`flex flex-col items-center p-1 rounded-2xl transition-all border cursor-pointer overflow-visible ${
+                  className={`group relative aspect-square w-full rounded-2xl overflow-hidden bg-slate-200 transition-all duration-200 ease-out active:scale-[0.97] cursor-pointer min-w-0 ${
                     isSelected
-                      ? 'bg-emerald-50/90 border-2 border-emerald-600 shadow-xs ring-2 ring-emerald-500/20 scale-102'
-                      : 'bg-white border-slate-200/80 hover:border-slate-300 shadow-2xs hover:scale-101'
+                      ? 'ring-2 ring-teal-600 ring-offset-2 ring-offset-[#f6f8f7] shadow-md'
+                      : 'ring-1 ring-slate-200/90 hover:ring-teal-500/60 shadow-xs'
                   }`}
                   title={cat.title || cat.name}
                 >
-                  <div className="flex items-center justify-center mb-0.5">
+                  <div className="absolute inset-0 w-full h-full transition-transform duration-300 ease-out group-hover:scale-105">
                     {renderCategoryIcon(cat.iconSlug || catCode)}
                   </div>
-                  <span
-                    className={`text-[8.5px] leading-tight text-center break-words w-full px-0.5 ${
-                      isSelected ? 'font-black text-emerald-950' : 'font-bold text-slate-700'
+                  <div
+                    className={`absolute inset-0 pointer-events-none transition-colors duration-200 ${
+                      isSelected
+                        ? 'bg-gradient-to-t from-teal-950/90 via-slate-950/30 to-transparent'
+                        : 'bg-gradient-to-t from-slate-950/88 via-slate-950/28 to-transparent'
                     }`}
-                  >
-                    {cat.name}
-                  </span>
+                  />
+                  <div className="absolute inset-x-0 bottom-0 p-1.5 sm:p-2.5 flex items-end justify-center pointer-events-none">
+                    <span
+                      className={`text-[11px] sm:text-xs leading-tight text-center line-clamp-2 w-full drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] ${
+                        isSelected ? 'font-extrabold text-emerald-200' : 'font-bold text-white'
+                      }`}
+                    >
+                      {cat.name}
+                    </span>
+                  </div>
                 </button>
               );
             })}
           </div>
         </section>
 
-        {/* 2. Compact Service Cards (Reduced Overall Card Padding & Margins without shrinking GIF/image height) */}
-        <section className="relative">
-          <div className="flex items-center justify-between mb-1.5">
-            <div>
-              <h3 className="text-xs font-extrabold text-slate-900 tracking-tight">
-                {searchQuery ? `Search Results (${displayedServices.length})` : `Services for ${activeCategoryName}`}
-              </h3>
-              <p className="text-[9px] text-emerald-800 font-semibold flex items-center gap-1 mt-0.5">
-                <ShieldCheck className="w-3 h-3 text-emerald-600" />
-                <span>100% Sterile • Doorstep Care</span>
-              </p>
-            </div>
+        {/* 2. Clinical Services: 3-Column Rounded Square Macro Subcategory Grid */}
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm sm:text-base font-bold text-slate-900 truncate">
+              {searchQuery ? `Results (${displayedServices.length})` : activeCategoryName}
+            </h3>
             {totalCartCount > 0 && (
               <button
+                type="button"
                 onClick={onNavigateToCart}
-                className="text-[9.5px] font-bold text-emerald-800 hover:underline flex items-center gap-0.5 bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-200/90 shadow-2xs cursor-pointer"
+                className="text-xs font-bold text-teal-800 hover:bg-teal-100 flex items-center gap-1 bg-teal-50 px-3 min-h-[36px] rounded-xl border border-teal-200 transition-all duration-200 ease-out active:scale-[0.97] shrink-0 cursor-pointer"
               >
-                <span>View Cart ({totalCartCount})</span>
-                <ArrowRight className="w-3 h-3" />
+                <span>Cart ({totalCartCount})</span>
+                <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
 
-          {displayedServices.length === 0 ? (
-            <div className="bg-white rounded-2xl p-4 text-center border border-slate-200/80 space-y-2 text-slate-800 shadow-2xs">
-              <ShieldCheck className="w-6 h-6 text-emerald-600 mx-auto" />
-              <p className="text-xs font-bold text-slate-900">No services found</p>
-              <p className="text-[10px] text-slate-500">Try searching for injections, vitals, or dressing checkups.</p>
+          {dbError && catalogList.length === 0 ? (
+            <div className="bg-rose-50 rounded-2xl p-5 text-center border border-rose-200 space-y-2.5 text-rose-900">
+              <AlertCircle className="w-6 h-6 text-rose-600 mx-auto" />
+              <p className="text-xs font-bold">Database Connection Error / Service Unavailable</p>
+              <p className="text-xs text-rose-700">
+                Unable to load live clinical services from Hostinger MySQL.
+              </p>
               <button
-                onClick={() => { setSearchQuery(''); setSelectedCategory('injections'); }}
-                className="text-xs font-bold text-emerald-700 hover:underline pt-1 cursor-pointer"
+                type="button"
+                onClick={() => refreshData(true)}
+                className="px-4 min-h-[40px] bg-rose-700 hover:bg-rose-800 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
-                Clear Filters
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Retry</span>
+              </button>
+            </div>
+          ) : isLoadingDb && catalogList.length === 0 ? (
+            <div className="grid grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3">
+              {[1, 2, 3, 4, 5, 6].map((n) => (
+                <div key={n} className="flex flex-col gap-1.5">
+                  <div className="w-full aspect-square rounded-2xl border border-slate-200/80 shadow-xs skeleton-shimmer" />
+                  <div className="h-3.5 w-5/6 rounded skeleton-shimmer" />
+                  <div className="h-6 w-full rounded skeleton-shimmer" />
+                </div>
+              ))}
+            </div>
+          ) : displayedServices.length === 0 ? (
+            <div className="bg-white rounded-2xl p-6 text-center border border-slate-200/80 space-y-2 text-slate-800">
+              <ShieldCheck className="w-6 h-6 text-teal-700 mx-auto" />
+              <p className="text-sm font-bold text-slate-900">No services found</p>
+              <p className="text-xs text-slate-500">Try searching for injections, vitals, or wound care.</p>
+              <button
+                type="button"
+                onClick={() => { setSearchQuery(''); setSelectedCategory('clinical_procedures'); }}
+                className="text-xs font-bold text-teal-700 hover:underline pt-1 min-h-[36px] cursor-pointer"
+              >
+                Reset Filters
               </button>
             </div>
           ) : (
-            /* COMPACT 2-COLUMN GRID WITH SLEEK SNUG CARDS */
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3">
               {displayedServices.map((serv) => {
                 const cartItem = cartItems.find((c) => c.service.id === serv.id);
                 const qty = cartItem ? cartItem.quantity : 0;
@@ -425,57 +395,72 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
                 return (
                   <div
                     key={serv.id}
+                    role="button"
+                    tabIndex={0}
                     onClick={() => setExpandedServiceId(serv.id)}
-                    className="bg-white border border-slate-200/90 hover:border-emerald-400/80 rounded-xl p-1.5 shadow-2xs hover:shadow-xs flex flex-col justify-between transition-all group cursor-pointer text-left overflow-hidden active:scale-98 relative"
-                    title={`Click to view clinical details for ${serv.title}`}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setExpandedServiceId(serv.id);
+                      }
+                    }}
+                    className="group flex flex-col justify-between text-left cursor-pointer focus:outline-hidden focus-visible:ring-2 focus-visible:ring-teal-600 rounded-2xl"
+                    title={`Click to view details for ${serv.title}`}
                   >
-                    {/* Prominent Visual/GIF Container (Height preserved at 48px) */}
-                    <div className="w-full rounded-lg overflow-hidden flex items-center justify-center bg-slate-50/80">
-                      {renderProcedureIllustration(serv, 48)}
+                    {/* 1:1 Rounded Square Macro Visual */}
+                    <div className="w-full aspect-square rounded-2xl overflow-hidden border border-slate-200/90 group-hover:border-teal-600/70 bg-[#f0f7f4] shadow-xs group-hover:shadow-md transition-all duration-200 ease-out active:scale-[0.97]">
+                      <div className="w-full h-full transition-transform duration-300 ease-out group-hover:scale-105">
+                        {renderProcedureIllustration(serv)}
+                      </div>
                     </div>
 
-                    {/* Untruncated Service Title with tight padding */}
-                    <div className="my-1">
-                      <h4 className="text-[11px] font-bold text-slate-900 leading-[1.15] break-words">
+                    {/* Compact 1-to-2 Line Service Label & Quick-Add Row */}
+                    <div className="pt-1.5 px-0.5 flex-1 flex flex-col justify-between gap-1">
+                      <h4 className="text-[11px] sm:text-xs font-bold text-slate-900 leading-tight line-clamp-2">
                         {serv.title}
                       </h4>
-                    </div>
 
-                    {/* Tight Bottom Row: Price & Simple "+ ADD" Button */}
-                    <div className="pt-1 border-t border-slate-100 flex items-center justify-between gap-1 mt-auto">
-                      <div>
-                        <span className="text-[11px] font-black text-slate-900">₹{serv.price}</span>
-                        <span className="text-[8px] text-slate-400">/{serv.unit}</span>
+                      <div className="flex items-center justify-between gap-1 pt-0.5 mt-auto">
+                        <div className="min-w-0 truncate">
+                          <span className="font-mono-num text-xs sm:text-sm font-extrabold text-slate-900 tabular-nums">
+                            ₹{serv.price}
+                          </span>
+                          <span className="hidden sm:inline text-[10px] text-slate-500">/{serv.unit}</span>
+                        </div>
+
+                        {qty > 0 ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onNavigateToCart?.();
+                            }}
+                            aria-label={`View ${serv.title} in cart`}
+                            className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] min-h-[38px] min-w-[38px] sm:min-h-[34px] sm:min-w-0 sm:px-2.5 rounded-xl transition-all duration-200 ease-out active:scale-[0.97] flex items-center justify-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                            <span className="hidden sm:inline">Added</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (hasActiveBooking && activeBooking && !['completed', 'cancelled'].includes(activeBooking.status || '')) {
+                                showToast('Active Visit In Progress', 'You cannot book another visit until your current visit is completed or cancelled.', 'warning');
+                                onNavigateToTracking?.();
+                                return;
+                              }
+                              addToCart(serv);
+                            }}
+                            aria-label={`Add ${serv.title} to cart`}
+                            className="bg-teal-800 hover:bg-teal-900 text-white font-bold text-[11px] min-h-[38px] min-w-[38px] sm:min-h-[34px] sm:min-w-0 sm:px-2.5 rounded-xl transition-all duration-200 ease-out active:scale-[0.97] flex items-center justify-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                            <span className="hidden sm:inline">Add</span>
+                          </button>
+                        )}
                       </div>
-
-                      {qty > 0 ? (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onNavigateToCart?.();
-                          }}
-                          className="bg-emerald-900 hover:bg-emerald-950 text-white font-black text-[9px] py-0.5 px-2 rounded-md transition-all flex items-center gap-0.5 shadow-2xs cursor-pointer border border-emerald-700"
-                        >
-                          <Check className="w-2.5 h-2.5 stroke-[3] text-emerald-300" />
-                          <span>ADDED</span>
-                        </button>
-                      ) : (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (hasActiveBooking && activeBooking && !['completed', 'cancelled'].includes(activeBooking.status || '')) {
-                              showToast('Active Visit In Progress', 'You cannot book another visit until your current visit is completed or cancelled.', 'warning');
-                              onNavigateToTracking?.();
-                              return;
-                            }
-                            addToCart(serv);
-                          }}
-                          className="bg-[#073b34] hover:bg-[#052e28] text-white font-bold text-[9px] py-0.5 px-2 rounded-md transition-all active:scale-95 flex items-center gap-0.5 shadow-2xs cursor-pointer"
-                        >
-                          <Plus className="w-2.5 h-2.5 stroke-[3]" />
-                          <span>ADD</span>
-                        </button>
-                      )}
                     </div>
                   </div>
                 );
@@ -484,7 +469,7 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
           )}
         </section>
 
-        {/* 3. SERVICE DETAILS POPUP MODAL */}
+        {/* 3. SERVICE DETAILS MODAL */}
         {expandedServiceId && (() => {
           const modalServ = catalogList.find((s) => s.id === expandedServiceId);
           if (!modalServ) return null;
@@ -493,117 +478,106 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
 
           return (
             <div
-              className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/75 backdrop-blur-md animate-in fade-in duration-200"
+              className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-950/60 backdrop-blur-xs"
               onClick={() => setExpandedServiceId(null)}
             >
               <div
-                className="relative w-full max-w-sm bg-gradient-to-b from-[#073b34] via-[#052e28] to-[#03211c] border border-teal-400/40 rounded-3xl shadow-2xl text-white max-h-[85vh] flex flex-col overflow-hidden animate-in zoom-in-95 duration-200"
+                className="relative w-full max-w-md bg-white border border-slate-200 rounded-3xl shadow-2xl text-slate-900 max-h-[86vh] flex flex-col overflow-hidden"
                 onClick={(e) => e.stopPropagation()}
               >
-                {/* FIXED STICKY TOP HEADER WITH CLOSE (X) BUTTON */}
-                <div className="p-3 px-4 flex items-center justify-between border-b border-teal-500/30 shrink-0 bg-[#073b34] z-30 sticky top-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-                    <span className="text-[10px] font-black text-emerald-200 uppercase tracking-wider">
-                      Clinical Service Specifications
-                    </span>
-                  </div>
-
+                {/* Modal Header */}
+                <div className="px-4 py-3 flex items-center justify-between border-b border-slate-100 shrink-0 bg-white sticky top-0 z-20">
+                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                    Service Details
+                  </span>
                   <button
+                    type="button"
                     onClick={() => setExpandedServiceId(null)}
-                    className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 text-emerald-200 hover:text-white transition-colors cursor-pointer"
+                    className="min-w-[36px] min-h-[36px] rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-colors cursor-pointer"
                     title="Close popup"
                   >
                     <X className="w-4 h-4 stroke-[2.5]" />
                   </button>
                 </div>
 
-                {/* SCROLLABLE MODAL CONTENT AREA WITH MINIMALIST TRANSPARENT SCROLLBAR */}
-                <div className="overflow-y-auto p-4 space-y-3 flex-1 scrollbar-transparent">
-                  {/* Procedure Visual */}
-                  <div className="w-full h-24 rounded-2xl relative overflow-hidden bg-white/10 border border-teal-500/30 flex items-center justify-center p-2">
-                    {renderProcedureIllustration(modalServ, 80)}
+                {/* Scrollable Content */}
+                <div className="overflow-y-auto p-4 space-y-3.5 flex-1 scrollbar-transparent">
+                  <div className="w-full max-w-[220px] mx-auto aspect-square rounded-2xl overflow-hidden border border-slate-200/80 shadow-xs bg-[#f0f7f4]">
+                    {renderProcedureIllustration(modalServ)}
                   </div>
 
-                  {/* Header Titles */}
                   <div>
-                    <h3 className="text-base font-extrabold text-emerald-100 font-heading leading-snug">
+                    <h3 className="text-lg font-bold text-slate-900 leading-snug">
                       {modalServ.title}
                     </h3>
-                    <p className="text-xs text-teal-300/80 font-medium mt-0.5">
+                    <p className="text-xs text-slate-500 mt-0.5">
                       {modalServ.subtitle || 'Doorstep Clinical Visit'}
                     </p>
                   </div>
 
-                  {/* Overview */}
-                  <div className="bg-teal-950/70 p-2.5 rounded-2xl border border-teal-500/25 space-y-1">
-                    <span className="text-[10px] font-extrabold text-emerald-400 uppercase tracking-wider block">
-                      Service Overview
-                    </span>
-                    <p className="text-xs text-teal-100/90 leading-relaxed">
-                      {modalServ.description || 'Doorstep clinical care administered by certified registered nurses with hospital-grade sterile equipment.'}
-                    </p>
-                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed bg-slate-50 p-3 rounded-2xl border border-slate-100">
+                    {modalServ.description || 'Doorstep clinical care administered by certified registered nurses with hospital-grade sterile equipment.'}
+                  </p>
 
-                  {/* Specifications Grid */}
-                  <div className="grid grid-cols-2 gap-2 text-[10.5px]">
-                    <div className="bg-teal-950/80 p-2.5 rounded-xl border border-teal-500/30 space-y-1">
-                      <span className="text-teal-300 font-bold block flex items-center gap-1">
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                        Sterile Guarantee
+                  {/* 2-Column Specs Grid */}
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="bg-teal-50/70 p-3 rounded-2xl border border-teal-100 space-y-1">
+                      <span className="text-teal-900 font-bold flex items-center gap-1.5">
+                        <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0" />
+                        <span>Sterile Kit</span>
                       </span>
-                      <span className="text-teal-100/80 block">100% Single-use kit unsealed at bedside.</span>
+                      <span className="text-[11px] text-slate-600 block">Single-use unsealed at bedside</span>
                     </div>
 
-                    <div className="bg-teal-950/80 p-2.5 rounded-xl border border-teal-500/30 space-y-1">
-                      <span className="text-teal-300 font-bold block flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5 text-amber-400" />
-                        Visit Duration
+                    <div className="bg-teal-50/70 p-3 rounded-2xl border border-teal-100 space-y-1">
+                      <span className="text-teal-900 font-bold flex items-center gap-1.5">
+                        <Clock className="w-4 h-4 text-teal-700 shrink-0" />
+                        <span>Duration</span>
                       </span>
-                      <span className="text-teal-100/80 block">{modalServ.duration || '20–30 mins'} doorstep visit.</span>
+                      <span className="text-[11px] text-slate-600 block">{modalServ.duration || '20–30 mins'}</span>
                     </div>
                   </div>
 
                   {/* Guidelines */}
-                  <div className="bg-teal-950/60 p-2.5 rounded-2xl border border-teal-500/20 space-y-1">
-                    <span className="text-[10.5px] font-bold text-emerald-300 flex items-center gap-1">
-                      <Info className="w-3.5 h-3.5 text-emerald-400" />
-                      Preparation &amp; Guidelines
+                  <div className="p-3 rounded-2xl border border-slate-200/80 space-y-1.5">
+                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <Info className="w-3.5 h-3.5 text-teal-700" />
+                      <span>Preparation</span>
                     </span>
-                    <ul className="text-[10px] text-teal-100/80 space-y-1 list-disc list-inside">
-                      <li>Keep doctor's prescription ready (if applicable).</li>
-                      <li>Ensure a well-lit, clean seated space for the nurse.</li>
-                      <li>Our specialist verifies vitals prior to starting.</li>
+                    <ul className="text-xs text-slate-600 space-y-1 list-disc list-inside">
+                      <li>Keep doctor&apos;s prescription ready (if applicable).</li>
+                      <li>Provide a well-lit, clean seated space.</li>
                     </ul>
                   </div>
 
                   {/* FAQs */}
-                  <div className="bg-teal-950/60 p-2.5 rounded-2xl border border-teal-500/20 space-y-1.5">
-                    <span className="text-[10.5px] font-bold text-emerald-300 flex items-center gap-1">
-                      <HelpCircle className="w-3.5 h-3.5 text-emerald-400" />
-                      Frequently Asked Questions
+                  <div className="p-3 rounded-2xl border border-slate-200/80 space-y-1.5">
+                    <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                      <HelpCircle className="w-3.5 h-3.5 text-teal-700" />
+                      <span>Common Questions</span>
                     </span>
-                    <div className="space-y-1 text-[10px]">
+                    <div className="space-y-1.5 text-xs">
                       <div>
-                        <p className="font-bold text-emerald-200">Q: Is prescription mandatory?</p>
-                        <p className="text-teal-100/80">A: Nurse checks Rx on arrival or arranges quick tele-consultation.</p>
+                        <p className="font-semibold text-slate-800">Is prescription mandatory?</p>
+                        <p className="text-slate-500">Nurse verifies Rx on arrival or arranges tele-consultation.</p>
                       </div>
                       <div>
-                        <p className="font-bold text-emerald-200">Q: How soon will the nurse arrive?</p>
-                        <p className="text-teal-100/80">A: Assigned nearby specialist arrives within 15–30 minutes.</p>
+                        <p className="font-semibold text-slate-800">Arrival window?</p>
+                        <p className="text-slate-500">Assigned specialist reaches within 15–30 minutes.</p>
                       </div>
                     </div>
                   </div>
                 </div>
 
-                {/* STICKY BOTTOM ACTION BAR */}
-                <div className="p-3 px-4 border-t border-teal-500/30 flex items-center justify-between gap-2 shrink-0 bg-[#03211c]">
+                {/* Sticky Modal Footer */}
+                <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between gap-3 shrink-0 bg-white">
                   <div>
-                    <span className="text-sm font-black text-amber-300">₹{modalServ.price}</span>
-                    <span className="text-xs text-teal-200/70"> /{modalServ.unit}</span>
+                    <span className="font-mono-num text-lg font-bold text-slate-900">₹{modalServ.price}</span>
+                    <span className="text-xs text-slate-500"> /{modalServ.unit}</span>
                   </div>
 
                   <button
+                    type="button"
                     onClick={() => {
                       if (hasActiveBooking && activeBooking && !['completed', 'cancelled'].includes(activeBooking.status || '')) {
                         showToast('Active Visit In Progress', 'You cannot book another visit until your current visit is completed or cancelled.', 'warning');
@@ -614,10 +588,10 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
                       addToCart(modalServ);
                       setExpandedServiceId(null);
                     }}
-                    className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs px-3.5 py-1.5 rounded-xl transition-all shadow-md flex items-center gap-1 cursor-pointer active:scale-95"
+                    className="bg-teal-800 hover:bg-teal-900 text-white font-bold text-xs px-5 min-h-[44px] rounded-xl transition-all duration-200 ease-out active:scale-[0.97] flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Plus className="w-4 h-4 stroke-[3]" />
-                    <span>{qty > 0 ? 'ADD AGAIN' : 'ADD TO CART'}</span>
+                    <Plus className="w-4 h-4 stroke-[2.5]" />
+                    <span>{qty > 0 ? 'Add Again' : 'Add to Cart'}</span>
                   </button>
                 </div>
               </div>
@@ -625,21 +599,71 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
           );
         })()}
 
-        {/* Trust & Safety Banner */}
-        <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-xl p-2 flex items-center gap-2 shadow-2xs">
-          <div className="w-6 h-6 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0 shadow-xs">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-100" />
+        {/* Clean Trust Note */}
+        <div className="bg-white border border-slate-200/80 rounded-2xl p-3 flex items-center gap-3 shadow-2xs">
+          <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5" />
           </div>
-          <div className="text-left">
-            <h5 className="text-[10px] font-bold text-emerald-950 leading-tight">
-              Safe. Reliable. At Your Doorstep.
+          <div className="min-w-0">
+            <h5 className="text-xs font-bold text-slate-900 leading-tight">
+              Verified Clinicians • Single-Use Sterile Kits
             </h5>
-            <p className="text-[8.5px] text-emerald-800/80 leading-snug font-medium">
-              Verified professionals • Hygienic care • On-time service
+            <p className="text-[11px] text-slate-500 truncate mt-0.5">
+              State-licensed nurses &amp; paramedics tracked live to your home.
             </p>
           </div>
         </div>
       </div>
+
+      {/* Pinned Floating "Current Visit" Banner Above Bottom Navigation Bar */}
+      {hasCurrentVisitBanner && activeBooking && (
+        <div className="fixed bottom-[64px] inset-x-0 max-w-5xl mx-auto px-3 sm:px-5 z-40 pointer-events-none">
+          <div
+            onClick={handleTrackBookingClick}
+            className={`pointer-events-auto rounded-2xl p-3 text-white shadow-xl border flex items-center justify-between gap-2.5 cursor-pointer transition-all duration-200 ease-out active:scale-[0.99] ${
+              isBannerExhausted
+                ? 'bg-gradient-to-r from-amber-800 to-rose-900 border-amber-500/60'
+                : 'bg-gradient-to-r from-teal-900 to-emerald-800 border-emerald-500/40'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                {isBannerPreAcceptance ? (
+                  <Activity className="w-4 h-4 text-emerald-200" />
+                ) : (
+                  <Navigation className="w-4 h-4 text-emerald-200" />
+                )}
+              </div>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider bg-white/20 text-white px-1.5 py-0.5 rounded">
+                    Active Visit
+                  </span>
+                  <span className="text-[11px] font-semibold text-emerald-200 truncate">
+                    {currentVisitStatusLabel}
+                  </span>
+                </div>
+                <p className="text-xs font-bold text-white truncate mt-0.5">
+                  {activeBooking.serviceName || 'Home Healthcare Visit'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleTrackBookingClick();
+              }}
+              className="shrink-0 bg-white hover:bg-emerald-50 text-teal-950 font-bold text-xs px-3.5 min-h-[40px] rounded-xl shadow-sm inline-flex items-center gap-1 cursor-pointer transition-all duration-200 ease-out active:scale-[0.97]"
+            >
+              <span>Track</span>
+              <ChevronRight className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

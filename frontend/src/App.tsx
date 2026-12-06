@@ -3,12 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { CareXProvider, useCareX } from './context/CareXContext';
 import { Header } from './components/Header';
 import { Footer } from './components/Footer';
 import { ToastContainer } from './components/ToastContainer';
 import { AuthModal } from './components/modals/AuthModal';
+import { RateVisitModal } from './components/modals/RateVisitModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { BottomNavBar } from './components/flow/BottomNavBar';
 
@@ -25,7 +27,8 @@ import { CallModal, ChatModal, SpecialistDetailsModal, AddressModal } from './co
 import { NearbyView } from './components/views/NearbyView';
 import { PatientPortalView } from './components/views/PatientPortalView';
 import { ProviderPortalView } from './components/views/ProviderPortalView';
-import { AdminPortalView } from './components/views/AdminPortalView';
+import { ProviderVisitsView } from './components/views/ProviderVisitsView';
+import { ProviderNotificationsView } from './components/views/ProviderNotificationsView';
 import { AllScreensView } from './components/views/AllScreensView';
 
 import { OnboardingContainer } from './components/onboarding/OnboardingContainer';
@@ -51,10 +54,40 @@ const AppContent: React.FC = () => {
     startActiveBookingService,
     resetBookingFlow,
     activeBooking,
+    bookings,
     hasActiveBooking,
     providers,
-    showToast
+    showToast,
+    isDbAvailable,
+    isLoadingDb,
+    dbError,
+    refreshData,
   } = useCareX();
+
+  const showDbDownBanner = Boolean(dbError) || (!isLoadingDb && !isDbAvailable);
+  const dbDownBanner = showDbDownBanner ? (
+    <div
+      role="alert"
+      data-testid="db-down-banner"
+      className="bg-rose-600 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold shadow-md z-40 border-b border-rose-700"
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200" />
+        <span className="truncate">
+          {dbError || 'Database Connection Error / Service Unavailable (HTTP 503)'}
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={() => refreshData(true)}
+        disabled={isLoadingDb}
+        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white text-rose-700 hover:bg-rose-50 font-extrabold text-[11px] shrink-0 cursor-pointer disabled:opacity-60"
+      >
+        <RefreshCw className={`w-3.5 h-3.5 ${isLoadingDb ? 'animate-spin' : ''}`} />
+        <span>Retry</span>
+      </button>
+    </div>
+  ) : null;
 
   const preAcceptanceStatuses = [
     'requested',
@@ -76,8 +109,8 @@ const AppContent: React.FC = () => {
     ? (activeBooking?.providerName || assignedProvider?.name || 'Care Specialist')
     : 'Finding Care Provider...';
   const activeSpecialistAvatar = !isPreAcceptance && activeBooking?.providerId
-    ? (activeBooking?.providerAvatar || assignedProvider?.avatar || '/assets/ui/hero_doctor.png')
-    : '/assets/ui/hero_doctor_seamless.jpg';
+    ? (activeBooking?.providerAvatar || assignedProvider?.avatar || '/assets/generated/home_vitals_checkup.jpg')
+    : '/assets/generated/home_vitals_checkup.jpg';
   const activeSpecialistRole = !isPreAcceptance && activeBooking?.providerId
     ? (activeBooking?.providerTitle || assignedProvider?.title || 'Care Specialist • RN')
     : 'Care Dispatch';
@@ -114,6 +147,49 @@ const AppContent: React.FC = () => {
 
   const [cartBookingMeta, setCartBookingMeta] = useState<any>(null);
   const [viewingServiceDetails, setViewingServiceDetails] = useState<FlowServiceItem | null>(null);
+  const [autoRatingBookingId, setAutoRatingBookingId] = useState<string | null>(null);
+  const prevBookingStatusesRef = useRef<Map<string, string>>(new Map());
+  const promptedReviewIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!isLoggedIn || activeRole !== 'patient') return;
+    if (!Array.isArray(bookings) || bookings.length === 0) return;
+
+    const prevMap = prevBookingStatusesRef.current;
+    const isFirstSnapshot = prevMap.size === 0;
+
+    for (const b of bookings) {
+      if (!b || !b.id) continue;
+      const nextStatus = (b.status || '').toLowerCase();
+      const prevStatus = prevMap.get(b.id);
+      const alreadyReviewed = Boolean(b.has_review || b.hasReview || b.review);
+
+      if (
+        !isFirstSnapshot &&
+        prevStatus &&
+        prevStatus !== 'completed' &&
+        nextStatus === 'completed' &&
+        !alreadyReviewed &&
+        !promptedReviewIdsRef.current.has(b.id)
+      ) {
+        promptedReviewIdsRef.current.add(b.id);
+        setAutoRatingBookingId(b.id);
+      }
+
+      prevMap.set(b.id, nextStatus);
+    }
+  }, [bookings, activeRole, isLoggedIn]);
+
+  const autoRatingBooking = autoRatingBookingId
+    ? bookings.find(
+        (b) =>
+          b.id === autoRatingBookingId &&
+          (b.status || '').toLowerCase() === 'completed' &&
+          !b.has_review &&
+          !b.hasReview &&
+          !b.review
+      ) || null
+    : null;
 
   const handleBottomTabChange = (tab: 'home' | 'book' | 'orders' | 'profile') => {
     setIsPaymentStep(false);
@@ -125,14 +201,7 @@ const AppContent: React.FC = () => {
       setFlowCurrentScreen(2);
       setActiveTab('booking');
     } else if (tab === 'orders') {
-      const s = (activeBooking?.status || '').toLowerCase();
-      if (s === 'in_progress' || s === 'service_started' || s === 'awaiting_completion_confirmation') {
-        setFlowCurrentScreen(5);
-      } else if (activeBooking && preAcceptanceStatuses.includes(s)) {
-        setFlowCurrentScreen(3);
-      } else {
-        setFlowCurrentScreen(4);
-      }
+      setFlowCurrentScreen(4);
       setActiveTab('orders');
     } else if (tab === 'profile') {
       setActiveTab('patient-portal');
@@ -177,22 +246,29 @@ const AppContent: React.FC = () => {
           cartItems={cartItems}
           totalAmount={totalAmount}
           deliveryAddress={deliveryAddress}
+          initialMethod={cartBookingMeta?.preferredPaymentMethod}
+          initialGateway={cartBookingMeta?.preferredGateway}
           onAddressClick={() => setIsAddressModalOpen(true)}
           onCallSupportClick={handleOpenSupportCall}
           onBackToCart={() => setIsPaymentStep(false)}
           onPaymentSuccess={async (method, details) => {
-            setIsPaymentStep(false);
-            const created = await submitOrderFromCart(method, details, cartBookingMeta);
-            if (created) {
-              const s = (created.status || '').toLowerCase();
-              if (s === 'in_progress' || s === 'service_started') {
-                setFlowCurrentScreen(5);
-              } else if (['accepted', 'assigned', 'enroute', 'en_route', 'on_the_way', 'arrived', 'arriving'].includes(s)) {
-                setFlowCurrentScreen(4);
-              } else {
-                setFlowCurrentScreen(3);
+            try {
+              const created = await submitOrderFromCart(method, details, cartBookingMeta);
+              if (created) {
+                const s = (created.status || '').toLowerCase();
+                if (s === 'in_progress' || s === 'service_started') {
+                  setFlowCurrentScreen(5);
+                } else if (['accepted', 'assigned', 'enroute', 'en_route', 'on_the_way', 'arrived', 'arriving'].includes(s)) {
+                  setFlowCurrentScreen(4);
+                } else {
+                  setFlowCurrentScreen(3);
+                }
+                setActiveTab('orders');
+              } else if (hasActiveBooking) {
+                setActiveTab('orders');
               }
-              setActiveTab('orders');
+            } finally {
+              setIsPaymentStep(false);
             }
           }}
         />
@@ -221,11 +297,9 @@ const AppContent: React.FC = () => {
             onNavigateToTracking={(step?: 3 | 4 | 5) => {
               const s = (activeBooking?.status || '').toLowerCase();
               const targetStep = step || (
-                s === 'in_progress' || s === 'service_started'
+                s === 'in_progress' || s === 'service_started' || s === 'awaiting_completion_confirmation'
                   ? 5
-                  : ['accepted', 'assigned', 'enroute', 'en_route', 'on_the_way', 'arrived', 'arriving'].includes(s)
-                  ? 4
-                  : 3
+                  : 4
               );
               setFlowCurrentScreen(targetStep);
               setActiveTab('orders');
@@ -269,7 +343,7 @@ const AppContent: React.FC = () => {
       case 3:
         return (
           <Screen3Assignment
-            bookingId={activeBooking?.id?.replace(/^booking-/, '') || 'CX-2026-8716'}
+            bookingId={activeBooking?.id?.replace(/^booking-/, '') || ''}
             onSpecialistAssigned={() => {
               setFlowCurrentScreen(4);
               setActiveTab('orders');
@@ -346,16 +420,20 @@ const AppContent: React.FC = () => {
 
   if (!isLoggedIn) {
     return (
-      <div className="min-h-screen bg-slate-950 flex justify-center selection:bg-teal-500 selection:text-white">
-        <div className="w-full max-w-[430px] min-h-screen bg-[#073b34] text-white shadow-2xl relative flex flex-col border-x border-slate-800/80 overflow-x-hidden">
+      <div className="min-h-screen bg-[#021b14] text-white flex justify-center sm:items-center sm:py-6 sm:px-4 selection:bg-emerald-500 selection:text-slate-950">
+        <div className="w-full sm:max-w-md min-h-screen sm:min-h-0 bg-[#03261d] sm:rounded-3xl sm:shadow-2xl sm:border sm:border-emerald-400/20 relative flex flex-col overflow-hidden">
+          {dbDownBanner}
           <OnboardingContainer onComplete={(isNewSignUp, role) => {
             setIsLoggedIn(true);
+            const effectiveRole = role || (localStorage.getItem('carex_active_role') as any) || 'patient';
             if (isNewSignUp) {
-              if (role === 'provider') {
+              if (effectiveRole === 'provider') {
                 setActiveTab('provider-portal');
               } else {
                 setActiveTab('patient-portal');
               }
+            } else if (effectiveRole === 'provider') {
+              setActiveTab('provider-visits');
             } else {
               setActiveTab('home');
               setFlowCurrentScreen(1);
@@ -368,10 +446,10 @@ const AppContent: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 flex justify-center selection:bg-teal-500 selection:text-white">
-      {/* Shell: Centered 430px iPhone-class frame on desktop, or wide responsive canvas when desktop portals are viewed */}
-      <div className={`w-full ${isPatientMobileFlow ? 'max-w-[430px]' : 'max-w-7xl'} min-h-screen bg-slate-50 text-slate-900 shadow-2xl relative flex flex-col border-x border-slate-800/80 overflow-x-hidden transition-all duration-300`}>
+    <div className="min-h-screen bg-[#f6f8f7] text-slate-900 flex justify-center selection:bg-teal-600 selection:text-white">
+      <div className={`w-full ${isPatientMobileFlow ? 'max-w-5xl' : 'max-w-7xl'} min-h-screen bg-[#f6f8f7] text-slate-900 relative flex flex-col overflow-x-hidden transition-all duration-200`}>
         <Header />
+        {dbDownBanner}
         
         <main className={`flex-1 flex flex-col ${isPatientMobileFlow ? '' : 'pb-20'}`}>
           {isPatientMobileFlow ? (
@@ -384,7 +462,8 @@ const AppContent: React.FC = () => {
               {activeTab === 'nearby' && <NearbyView />}
               {activeTab === 'patient-portal' && <PatientPortalView />}
               {activeTab === 'provider-portal' && <ProviderPortalView />}
-              {activeTab === 'admin-portal' && <AdminPortalView />}
+              {activeTab === 'provider-visits' && <ProviderVisitsView />}
+              {activeTab === 'provider-notifications' && <ProviderNotificationsView />}
               {activeTab === 'all-screens' && <AllScreensView />}
             </>
           )}
@@ -435,6 +514,11 @@ const AppContent: React.FC = () => {
           onClose={() => setIsAddressModalOpen(false)}
           selectedAddress={deliveryAddress}
           onSelectAddress={(addr) => setDeliveryAddress(addr)}
+        />
+        <RateVisitModal
+          booking={autoRatingBooking}
+          isOpen={Boolean(autoRatingBooking)}
+          onClose={() => setAutoRatingBookingId(null)}
         />
       </div>
     </div>

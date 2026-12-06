@@ -4,13 +4,17 @@ import confetti from 'canvas-confetti';
 import { useCareX } from '../../context/CareXContext';
 import { HeaderBar } from './HeaderBar';
 import {
-  ServiceStartedHeroIllustration,
+  MediaThumb,
+  CARE_IMAGE_ASSETS,
   InjectionsCategoryIcon,
+  WoundCareCategoryIcon,
+  VitalsCategoryIcon,
   LabTestsCategoryIcon,
-  PhysioCategoryIcon
+  PhysioCategoryIcon,
+  ElderCareCategoryIcon
 } from './MedicalIllustrations';
-import { INITIAL_SERVICE_PROGRESS } from '../../data/flowMockData';
 import { ServiceProgressItem } from '../../types/flowTypes';
+import { RateVisitModal } from '../modals/RateVisitModal';
 
 interface Screen5ServiceStartedProps {
   onCallSpecialist?: () => void;
@@ -23,6 +27,27 @@ interface Screen5ServiceStartedProps {
   deliveryAddress?: string;
 }
 
+const parseTimestampMs = (ts?: string | null): number | null => {
+  if (!ts) return null;
+  const trimmed = ts.trim();
+  if (!trimmed) return null;
+  const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  const normalized = hasTz ? trimmed : `${trimmed.replace(' ', 'T')}Z`;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : null;
+};
+
+const formatElapsedDuration = (totalSeconds: number): string => {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${hrs}h ${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
+  }
+  return `${mins}m ${String(secs).padStart(2, '0')}s`;
+};
+
 export const Screen5ServiceStarted: React.FC<Screen5ServiceStartedProps> = ({
   onCallSpecialist,
   onChatSpecialist,
@@ -30,31 +55,58 @@ export const Screen5ServiceStarted: React.FC<Screen5ServiceStartedProps> = ({
   onAddressClick,
   onCallSupportClick,
   onResetFlow,
-  onTabChange,
   deliveryAddress
 }) => {
-  const { activeBooking, providers, completeBookingByPatient, updateBookingItemStatus, updateBookingStatus, showToast } = useCareX();
-  const [progressItems, setProgressItems] = useState<ServiceProgressItem[]>(INITIAL_SERVICE_PROGRESS);
-  const isCompleted = activeBooking?.status === 'completed' || (activeBooking?.isCompletedByPatient && activeBooking?.isCompletedByProvider);
+  const { activeBooking, providers, completeBookingByPatient, updateBookingItemStatus, updateBookingStatus } = useCareX();
+  const [progressItems, setProgressItems] = useState<ServiceProgressItem[]>([]);
+  const isPatientConfirmed = Boolean(activeBooking?.isCompletedByPatient);
+  const isProviderConfirmed = Boolean(activeBooking?.isCompletedByProvider);
+  const isCompleted = activeBooking?.status === 'completed' || (isPatientConfirmed && isProviderConfirmed);
+  const isWaitingForProvider = !isCompleted && isPatientConfirmed && !isProviderConfirmed;
+  const isWaitingForPatient = !isCompleted && !isPatientConfirmed && isProviderConfirmed;
 
-  // Digital Vitals state
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [isSubmittingCompletion, setIsSubmittingCompletion] = useState(false);
+  const [isRateModalOpen, setIsRateModalOpen] = useState(false);
+
   const [bp, setBp] = useState(activeBooking?.vitalsRecorded?.bloodPressure || '120/80');
   const [pulse, setPulse] = useState(activeBooking?.vitalsRecorded?.pulseRate || '74');
   const [spo2, setSpo2] = useState(activeBooking?.vitalsRecorded?.spO2 || '98%');
   const [temp, setTemp] = useState(activeBooking?.vitalsRecorded?.temperature || '98.4 °F');
   const [careNotes, setCareNotes] = useState(activeBooking?.vitalsRecorded?.nurseNotes || 'Sterile clinical procedure administered successfully. Patient vitals stable and normal.');
-  const [isVitalsRecorded, setIsVitalsRecorded] = useState(Boolean(activeBooking?.vitalsRecorded?.bloodPressure));
 
-  // Dynamic provider details from DB
-  const assignedDbProvider = providers.find(p => p.id === activeBooking?.providerId) || providers[0];
+  useEffect(() => {
+    if (!activeBooking?.serviceStartedAt || isCompleted) {
+      return;
+    }
+    setNowMs(Date.now());
+    const intervalId = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(intervalId);
+  }, [activeBooking?.serviceStartedAt, isCompleted]);
+
+  const serviceStartMs = parseTimestampMs(activeBooking?.serviceStartedAt);
+  const completionEndMs = isCompleted
+    ? Math.max(
+        parseTimestampMs(activeBooking?.completedByProviderAt) ?? 0,
+        parseTimestampMs(activeBooking?.completedByPatientAt) ?? 0
+      ) || nowMs
+    : nowMs;
+  const elapsedSeconds =
+    serviceStartMs !== null ? Math.max(0, Math.floor((completionEndMs - serviceStartMs) / 1000)) : null;
+
+  const assignedDbProvider = activeBooking?.providerId
+    ? providers.find(p => p.id === activeBooking.providerId)
+    : undefined;
   const specialistName = activeBooking?.providerName || assignedDbProvider?.name || 'Care Specialist';
-  const specialistRole = assignedDbProvider?.title || 'Registered Nurse';
-  const specialistAvatar = assignedDbProvider?.avatar || '/assets/ui/hero_doctor.png';
-  const specialistRating = assignedDbProvider?.rating || 4.9;
-  const specialistExp = assignedDbProvider ? `${assignedDbProvider.experienceYears}+ Yrs Exp` : '8+ Yrs Exp';
-  const specialistReviews = assignedDbProvider?.reviewCount || 128;
+  const specialistRole = activeBooking?.providerTitle || assignedDbProvider?.title || 'Registered Nurse (RN)';
+  const specialistAvatar = activeBooking?.providerAvatar || assignedDbProvider?.avatar || CARE_IMAGE_ASSETS.vitalsCheckup;
+  const specialistRating = activeBooking?.providerRating ?? assignedDbProvider?.rating ?? null;
+  const expYears = activeBooking?.providerExperienceYears || assignedDbProvider?.experienceYears;
+  const specialistExp = expYears ? `${expYears}+ Yrs Exp` : '';
+  const specialistReviews = assignedDbProvider?.reviewCount ?? 0;
 
-  // Sync checklist items from activeBooking.bookingItems if present
   useEffect(() => {
     if (activeBooking?.bookingItems && Array.isArray(activeBooking.bookingItems) && activeBooking.bookingItems.length > 0) {
       setProgressItems(activeBooking.bookingItems.map((bi: any) => ({
@@ -64,20 +116,38 @@ export const Screen5ServiceStarted: React.FC<Screen5ServiceStartedProps> = ({
         category: bi.category || 'injections',
         status: bi.status === 'Completed' ? 'completed' : bi.status === 'In Progress' ? 'in_progress' : 'pending',
       })));
+    } else if (activeBooking?.serviceName) {
+      setProgressItems([{
+        id: 'item-1',
+        title: activeBooking.serviceName,
+        timeEstimate: '30 mins',
+        category: activeBooking.category || 'injections',
+        status: activeBooking.status === 'completed' ? 'completed' : 'in_progress',
+      }]);
+    } else {
+      setProgressItems([]);
     }
-  }, [activeBooking?.bookingItems]);
+  }, [activeBooking]);
 
-  const renderServiceIcon = (category: string) => {
-    switch (category) {
-      case 'injections':
-        return <InjectionsCategoryIcon size={26} />;
-      case 'lab':
-        return <LabTestsCategoryIcon size={26} />;
-      case 'physio':
-        return <PhysioCategoryIcon size={26} />;
-      default:
-        return <InjectionsCategoryIcon size={26} />;
+  const renderServiceIcon = (category: string, title?: string) => {
+    const catLower = (category || '').toLowerCase();
+    const titleLower = (title || '').toLowerCase();
+    if (catLower === 'wound' || titleLower.includes('wound') || titleLower.includes('dressing') || titleLower.includes('stitches')) {
+      return <WoundCareCategoryIcon size={36} />;
     }
+    if (catLower === 'diagnostics_pharmacy' || catLower === 'lab' || titleLower.includes('lab') || titleLower.includes('blood') || titleLower.includes('medicine')) {
+      return <LabTestsCategoryIcon size={36} />;
+    }
+    if (catLower === 'recovery_physio' || catLower === 'physio' || titleLower.includes('physio') || titleLower.includes('rehab')) {
+      return <PhysioCategoryIcon size={36} />;
+    }
+    if (catLower === 'daily_attendant' || catLower === 'elder' || titleLower.includes('elder') || titleLower.includes('attendant')) {
+      return <ElderCareCategoryIcon size={36} />;
+    }
+    if (catLower === 'emergency_consult' || catLower === 'vitals') {
+      return <VitalsCategoryIcon size={36} />;
+    }
+    return <InjectionsCategoryIcon size={36} />;
   };
 
   const trackerSteps = [
@@ -85,7 +155,7 @@ export const Screen5ServiceStarted: React.FC<Screen5ServiceStartedProps> = ({
     { label: 'Assigned', state: 'completed' },
     { label: 'On the way', state: 'completed' },
     { label: 'Arrived', state: 'completed' },
-    { label: 'Service Started', state: 'current' },
+    { label: isCompleted ? 'Completed' : 'Care Started', state: isCompleted ? 'completed' : 'current' },
   ];
 
   const handleToggleProgress = async (id: string) => {
@@ -98,87 +168,91 @@ export const Screen5ServiceStarted: React.FC<Screen5ServiceStartedProps> = ({
     );
   };
 
-  const handleCompleteAll = async () => {
-    setProgressItems((prev) =>
-      prev.map((i) => ({ ...i, status: 'completed' as const }))
-    );
-    await completeBookingByPatient();
-    confetti({
-      particleCount: 120,
-      spread: 80,
-      origin: { y: 0.6 }
-    });
-  };
-
   return (
-    <div className="flex-1 flex flex-col bg-[#f8faf9] text-slate-800 text-left">
-      {/* Top Header */}
-      <HeaderBar 
-        currentAddress={deliveryAddress} 
-        onAddressClick={onAddressClick} 
-        onCallSupportClick={onCallSupportClick} 
+    <div className="flex-1 flex flex-col bg-[#f6f8f7] text-slate-900 text-left min-h-screen">
+      <HeaderBar
+        currentAddress={deliveryAddress}
+        onAddressClick={onAddressClick}
+        onCallSupportClick={onCallSupportClick}
       />
 
-      {/* Scrollable Content */}
-      <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3.5 scrollbar-thin pb-36">
-        {/* Hero Card: Service Started */}
-        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#064e3b] via-[#065f46] to-[#047857] text-white p-4 shadow-lg border border-emerald-800">
-          <div className="relative z-10 pr-24">
-            <div className="inline-flex items-center gap-1.5 bg-emerald-900/60 backdrop-blur-xs px-2.5 py-1 rounded-full border border-emerald-400/40 text-[10px] font-bold text-emerald-100 mb-2">
-              <Stethoscope className="w-3.5 h-3.5 text-emerald-300" />
-              <span>Service Started</span>
-            </div>
-
-            <h2 className="text-base font-extrabold tracking-tight">Care Underway</h2>
-
-            <p className="text-[10.5px] text-emerald-100 font-medium leading-relaxed mt-1">
-              Our care specialist has arrived and started the service.
+      <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-4 pb-36 max-w-4xl mx-auto w-full">
+        {/* Hero Card: Service Started / Dual-Completion State */}
+        <div className="rounded-2xl bg-gradient-to-br from-teal-900 via-teal-800 to-emerald-800 text-white p-4 sm:p-5 shadow-md flex items-center justify-between gap-3">
+          <div className="space-y-1.5 flex-1 min-w-0">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-200 uppercase tracking-wider">
+              <Stethoscope className="w-3.5 h-3.5" />
+              <span>
+                {isCompleted
+                  ? 'Visit Completed'
+                  : isWaitingForPatient
+                  ? 'Action Required'
+                  : isWaitingForProvider
+                  ? 'Awaiting Specialist'
+                  : 'Service Started'}
+              </span>
+            </span>
+            <h2 className="text-base sm:text-xl font-bold leading-snug">
+              {isCompleted
+                ? 'Care Completed'
+                : isWaitingForPatient
+                ? 'Specialist Marked Visit Complete'
+                : isWaitingForProvider
+                ? 'Patient Confirmation Recorded'
+                : 'Care Underway'}
+            </h2>
+            <p className="text-xs text-teal-100/90">
+              {isCompleted
+                ? 'Both you and your care specialist have confirmed visit completion.'
+                : isWaitingForPatient
+                ? `${specialistName} has marked this visit complete. Please confirm below to finalize.`
+                : isWaitingForProvider
+                ? `Waiting for ${specialistName} to confirm and close the visit.`
+                : 'Clinician has arrived and started your home care procedure.'}
             </p>
-
-            <div className="mt-2.5 flex items-center gap-1 text-[9.5px] text-emerald-200 bg-emerald-900/40 px-2 py-0.5 rounded-md inline-flex border border-emerald-700/50">
+            <div className="inline-flex items-center gap-1.5 text-[11px] text-emerald-100 bg-white/10 px-2.5 py-1 rounded-lg font-mono-num">
               <Clock className="w-3 h-3" />
-              <span>Session timer: 14 mins elapsed</span>
+              <span>
+                {elapsedSeconds !== null
+                  ? isCompleted
+                    ? `Completed in ${formatElapsedDuration(elapsedSeconds)}`
+                    : `${formatElapsedDuration(elapsedSeconds)} elapsed`
+                  : isCompleted
+                  ? 'Visit completed'
+                  : 'Session in progress'}
+              </span>
             </div>
           </div>
 
-          {/* Seamless Clinical Procedure Widget */}
-          <div className="absolute right-3 bottom-2.5 pointer-events-none flex items-center justify-end">
-            <div className="relative w-28 h-28 rounded-2xl overflow-hidden border border-white/20 shadow-2xl bg-gradient-to-t from-emerald-950/70 via-emerald-900/20 to-transparent backdrop-blur-xs flex items-center justify-center">
-              <img 
-                src="/assets/ui/service_started_care.png" 
-                alt="Care Specialist Procedure" 
-                className="w-full h-full object-contain p-1.5 select-none filter drop-shadow-md"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#064e3b]/85 via-transparent to-transparent pointer-events-none"></div>
-              <div className="absolute bottom-1.5 inset-x-1.5 flex items-center justify-center gap-1 bg-black/45 backdrop-blur-md rounded-lg py-0.5 px-1 border border-white/15">
-                <Stethoscope className="w-2.5 h-2.5 text-emerald-300" />
-                <span className="text-[8.5px] font-extrabold text-white tracking-wide uppercase">Active Care</span>
-              </div>
-            </div>
-          </div>
+          <MediaThumb
+            src={CARE_IMAGE_ASSETS.elderBedside}
+            alt="Care Specialist Procedure"
+            aspectClass="aspect-[4/3]"
+            className="w-24 sm:w-32 rounded-xl ring-1 ring-white/25 shrink-0 shadow-md"
+          />
         </div>
 
         {/* 5-Step Status Tracker */}
-        <div className="bg-white rounded-xl p-3 border border-slate-200/80 shadow-2xs">
+        <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-2xs">
           <div className="flex items-center justify-between relative">
-            <div className="absolute top-3 left-4 right-4 h-0.5 bg-emerald-600 -z-0"></div>
+            <div className="absolute top-3 left-4 right-4 h-0.5 bg-teal-700 z-0" />
 
             {trackerSteps.map((step) => (
               <div key={step.label} className="flex flex-col items-center z-10">
                 <div
-                  className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold transition-all ${
+                  className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold ${
                     step.state === 'current'
-                      ? 'bg-emerald-600 text-white ring-4 ring-emerald-100 shadow-sm animate-pulse'
-                      : 'bg-emerald-600 text-white shadow-xs'
+                      ? 'bg-teal-800 text-white ring-4 ring-teal-100'
+                      : 'bg-teal-700 text-white'
                   }`}
                 >
                   {step.state === 'current' ? (
                     <Stethoscope className="w-3.5 h-3.5 text-white" />
                   ) : (
-                    <Check className="w-3.5 h-3.5 stroke-[3]" />
+                    <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                   )}
                 </div>
-                <span className="text-[8.5px] mt-1 text-center font-bold text-emerald-800">
+                <span className="text-[10px] mt-1 text-center font-bold text-teal-900">
                   {step.label}
                 </span>
               </div>
@@ -187,73 +261,72 @@ export const Screen5ServiceStarted: React.FC<Screen5ServiceStartedProps> = ({
         </div>
 
         {/* Assigned Care Specialist Card */}
-        <div className="bg-white rounded-xl p-3 border border-slate-200/80 shadow-2xs">
-          <div className="flex items-center justify-between mb-2 pb-1.5 border-b border-slate-100">
-            <span className="text-[11px] font-bold text-slate-900">Assigned Care Specialist</span>
+        <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-2xs space-y-3">
+          <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+            <span className="text-xs font-bold text-slate-900">Assigned Specialist</span>
             <button
+              type="button"
               onClick={onViewDetails}
-              className="text-[10px] font-bold text-emerald-800 hover:underline flex items-center gap-0.5 cursor-pointer"
+              className="text-xs font-bold text-teal-800 hover:underline flex items-center gap-0.5 cursor-pointer"
             >
-              <span>View details</span>
-              <ChevronRight className="w-3 h-3" />
+              <span>Details</span>
+              <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <div className="relative">
-                <img
-                  src={specialistAvatar}
-                  alt={specialistName}
-                  className="w-12 h-12 rounded-full object-cover border-2 border-emerald-500 shadow-xs"
-                />
-                <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 border-2 border-white"></span>
-              </div>
-
-              <div>
-                <h4 className="text-xs font-bold text-slate-900 leading-tight">
-                  {specialistName}
-                </h4>
-                <p className="text-[9.5px] text-slate-500 font-medium">{specialistRole}</p>
-                <div className="flex items-center gap-2 mt-0.5 text-[9.5px]">
-                  <span className="flex items-center gap-0.5 font-bold text-amber-600">
-                    <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
-                    <span>{specialistRating}</span>
-                  </span>
-                  <span className="text-slate-400">({specialistReviews})</span>
-                  <span className="text-slate-400">•</span>
-                  <span className="text-slate-600 font-medium">Exp: {specialistExp}</span>
+            <div className="flex items-center gap-3 min-w-0">
+              <MediaThumb
+                src={specialistAvatar}
+                alt={specialistName}
+                className="w-12 h-12 rounded-2xl border border-teal-200 shrink-0"
+                imgClassName="object-top"
+              />
+              <div className="min-w-0">
+                <h4 className="text-xs sm:text-sm font-bold text-slate-900 truncate">{specialistName}</h4>
+                <p className="text-[11px] text-slate-500 truncate">{specialistRole}</p>
+                <div className="flex items-center gap-2 mt-0.5 text-[11px]">
+                  {specialistRating ? (
+                    <span className="font-mono-num flex items-center gap-0.5 font-bold text-amber-600">
+                      <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
+                      <span>{specialistRating}</span>
+                      <span className="text-slate-400 font-normal">({specialistReviews})</span>
+                    </span>
+                  ) : (
+                    <span className="text-slate-500 font-medium">Verified</span>
+                  )}
+                  {specialistExp && <span className="text-slate-500 truncate">• {specialistExp}</span>}
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
               <button
+                type="button"
                 onClick={onCallSpecialist}
-                className="w-8 h-8 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 flex flex-col items-center justify-center transition-all shadow-2xs active:scale-95 cursor-pointer"
+                className="w-10 h-10 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 flex items-center justify-center transition-all active:scale-[0.97] cursor-pointer"
                 title={`Call ${specialistName}`}
               >
-                <Phone className="w-3.5 h-3.5" />
-                <span className="text-[7.5px] font-bold mt-0.2">Call</span>
+                <Phone className="w-4 h-4" />
               </button>
 
               <button
+                type="button"
                 onClick={onChatSpecialist}
-                className="w-8 h-8 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 flex flex-col items-center justify-center transition-all shadow-2xs active:scale-95 cursor-pointer"
+                className="w-10 h-10 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 flex items-center justify-center transition-all active:scale-[0.97] cursor-pointer"
                 title={`Chat with ${specialistName}`}
               >
-                <MessageCircle className="w-3.5 h-3.5" />
-                <span className="text-[7.5px] font-bold mt-0.2">Chat</span>
+                <MessageCircle className="w-4 h-4" />
               </button>
             </div>
           </div>
         </div>
 
-        {/* Service Progress Checklist Card */}
-        <div className="bg-white rounded-xl p-3 border border-slate-200/80 shadow-2xs">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-bold text-slate-900">Service Progress</span>
-            <span className="text-[9.5px] text-slate-400 font-medium">Tap to toggle status</span>
+        {/* Service Progress Checklist */}
+        <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-2xs space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-slate-900">Procedure Checklist</span>
+            <span className="text-[11px] text-slate-400">Tap to update</span>
           </div>
 
           <div className="space-y-2">
@@ -265,251 +338,314 @@ export const Screen5ServiceStarted: React.FC<Screen5ServiceStartedProps> = ({
                 <div
                   key={item.id}
                   onClick={() => handleToggleProgress(item.id)}
-                  className={`p-2.5 rounded-lg border transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                  className={`p-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between gap-2 ${
                     isDone
                       ? 'bg-emerald-50/60 border-emerald-200 text-slate-800'
                       : isInProgress
-                      ? 'bg-white border-emerald-300 shadow-2xs ring-1 ring-emerald-200/50'
+                      ? 'bg-white border-teal-300 ring-1 ring-teal-200/60'
                       : 'bg-slate-50/70 border-slate-200 text-slate-600'
                   }`}
                 >
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <div
-                      className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 transition-colors ${
+                      className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 ${
                         isDone
                           ? 'bg-emerald-600 text-white'
                           : isInProgress
-                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-400'
-                          : 'bg-white border border-slate-300 text-transparent'
+                          ? 'bg-teal-100 text-teal-800 border border-teal-400'
+                          : 'bg-white border border-slate-300'
                       }`}
                     >
                       {isDone && <Check className="w-3 h-3 stroke-[3]" />}
-                      {isInProgress && <RefreshCw className="w-2.5 h-2.5 animate-spin text-emerald-700" />}
+                      {isInProgress && <RefreshCw className="w-3 h-3 animate-spin text-teal-700" />}
                     </div>
 
-                    <div className="shrink-0 drop-shadow-2xs">
-                      {renderServiceIcon(item.category)}
+                    <div className="shrink-0">
+                      {renderServiceIcon(item.category, item.title)}
                     </div>
 
-                    <div>
-                      <h5 className="text-[11px] font-bold text-slate-900 leading-tight">
-                        {item.title}
-                      </h5>
-                      <p className="text-[8.5px] text-slate-400 font-medium mt-0.5">
-                        {item.timeEstimate}
-                      </p>
+                    <div className="min-w-0">
+                      <h5 className="text-xs font-bold text-slate-900 truncate">{item.title}</h5>
+                      <p className="text-[10px] text-slate-400">{item.timeEstimate}</p>
                     </div>
                   </div>
 
-                  <div>
-                    {isInProgress && (
-                      <span className="inline-flex items-center gap-1 bg-emerald-100 text-emerald-800 text-[9px] font-bold px-2 py-0.5 rounded-full border border-emerald-200">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse"></span>
-                        <span>In Progress</span>
-                      </span>
-                    )}
-                    {isDone && (
-                      <span className="inline-flex items-center gap-1 bg-teal-100 text-teal-800 text-[9px] font-bold px-2 py-0.5 rounded-full">
-                        <span>Completed ✓</span>
-                      </span>
-                    )}
-                    {item.status === 'pending' && (
-                      <span className="text-[9px] font-semibold text-slate-400 px-2 py-0.5">
-                        Pending
-                      </span>
-                    )}
-                  </div>
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md shrink-0 ${
+                    isDone
+                      ? 'bg-teal-100 text-teal-800'
+                      : isInProgress
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'text-slate-400'
+                  }`}>
+                    {isDone ? 'Done' : isInProgress ? 'Active' : 'Pending'}
+                  </span>
                 </div>
               );
             })}
           </div>
 
-          {/* Post-Visit Digital Vitals Recording & Observation Form */}
-          {!isCompleted && !activeBooking?.isCompletedByPatient && (
-            <div className="mt-3 bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5 text-left">
+          {/* Post-Visit Vitals Recording */}
+          {!isCompleted && !isPatientConfirmed && (
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-slate-900 flex items-center gap-1.5">
-                  <Stethoscope className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Post-Visit Clinical Vitals &amp; Notes</span>
-                </span>
-                <span className="text-[9px] font-bold text-emerald-800 bg-emerald-100/70 px-1.5 py-0.2 rounded">
-                  Clinical Record
+                <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                  <Stethoscope className="w-3.5 h-3.5 text-teal-700" />
+                  <span>Clinical Vitals &amp; Notes</span>
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 text-[10px]">
+              <div className="grid grid-cols-2 gap-2.5 text-xs">
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-0.5">Blood Pressure (BP)</label>
+                  <label className="block text-[11px] text-slate-500 font-semibold mb-1">Blood Pressure</label>
                   <input
                     type="text"
                     value={bp}
                     onChange={(e) => setBp(e.target.value)}
                     placeholder="120/80 mmHg"
-                    className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1 font-mono font-bold text-slate-800 text-xs focus:ring-1 focus:ring-emerald-600 focus:outline-hidden"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-2.5 min-h-[40px] font-mono-num font-bold text-slate-900 text-xs focus:ring-1 focus:ring-teal-600 focus:outline-hidden"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-0.5">Pulse Rate</label>
+                  <label className="block text-[11px] text-slate-500 font-semibold mb-1">Pulse Rate</label>
                   <input
                     type="text"
                     value={pulse}
                     onChange={(e) => setPulse(e.target.value)}
                     placeholder="74 bpm"
-                    className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1 font-mono font-bold text-slate-800 text-xs focus:ring-1 focus:ring-emerald-600 focus:outline-hidden"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-2.5 min-h-[40px] font-mono-num font-bold text-slate-900 text-xs focus:ring-1 focus:ring-teal-600 focus:outline-hidden"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-0.5">Oxygen (SpO2)</label>
+                  <label className="block text-[11px] text-slate-500 font-semibold mb-1">Oxygen (SpO2)</label>
                   <input
                     type="text"
                     value={spo2}
                     onChange={(e) => setSpo2(e.target.value)}
                     placeholder="98%"
-                    className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1 font-mono font-bold text-slate-800 text-xs focus:ring-1 focus:ring-emerald-600 focus:outline-hidden"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-2.5 min-h-[40px] font-mono-num font-bold text-slate-900 text-xs focus:ring-1 focus:ring-teal-600 focus:outline-hidden"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-slate-500 font-semibold mb-0.5">Temperature</label>
+                  <label className="block text-[11px] text-slate-500 font-semibold mb-1">Temperature</label>
                   <input
                     type="text"
                     value={temp}
                     onChange={(e) => setTemp(e.target.value)}
                     placeholder="98.4 °F"
-                    className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1 font-mono font-bold text-slate-800 text-xs focus:ring-1 focus:ring-emerald-600 focus:outline-hidden"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-2.5 min-h-[40px] font-mono-num font-bold text-slate-900 text-xs focus:ring-1 focus:ring-teal-600 focus:outline-hidden"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-slate-500 font-semibold mb-0.5 text-[10px]">Care Notes &amp; Observations</label>
+                <label className="block text-[11px] text-slate-500 font-semibold mb-1">Observations</label>
                 <textarea
                   rows={2}
                   value={careNotes}
                   onChange={(e) => setCareNotes(e.target.value)}
                   placeholder="Clinical observation notes..."
-                  className="w-full bg-white border border-slate-200 rounded-lg px-2 py-1 text-slate-800 text-xs focus:ring-1 focus:ring-emerald-600 focus:outline-hidden leading-tight"
+                  className="w-full bg-white border border-slate-200 rounded-xl p-2.5 text-slate-900 text-xs focus:ring-1 focus:ring-teal-600 focus:outline-hidden"
                 />
               </div>
             </div>
           )}
 
           {isCompleted ? (
-            <div className="mt-2.5 space-y-3">
-              {/* Digital Visit Summary Card */}
-              <div className="bg-gradient-to-br from-emerald-50 to-teal-50 border-2 border-emerald-400/80 rounded-2xl p-3.5 space-y-2.5 shadow-sm text-left">
-                <div className="flex items-center justify-between pb-2 border-b border-emerald-200">
+            <div className="space-y-3">
+              <div className="bg-teal-50/70 border border-teal-200 rounded-2xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between pb-2 border-b border-teal-200/70">
                   <div className="flex items-center gap-1.5">
-                    <Award className="w-4 h-4 text-emerald-800" />
-                    <span className="text-xs font-black text-emerald-950 uppercase tracking-tight">
-                      Digital Visit Summary
-                    </span>
+                    <Award className="w-4 h-4 text-teal-800" />
+                    <span className="text-xs font-bold text-teal-950 uppercase">Digital Visit Summary</span>
                   </div>
-                  <span className="text-[9.5px] font-bold text-emerald-800 bg-white px-2 py-0.5 rounded-full border border-emerald-300">
-                    Verified Record ✓
+                  <span className="text-[10px] font-bold text-teal-800 bg-white px-2 py-0.5 rounded-md border border-teal-200">
+                    Dual-Verified
                   </span>
                 </div>
 
-                <div className="grid grid-cols-4 gap-2 text-center">
-                  <div className="bg-white/80 rounded-xl p-2 border border-emerald-200/60 shadow-2xs">
-                    <span className="text-[9px] text-slate-500 font-medium block">BP</span>
-                    <span className="text-xs font-black text-slate-900 font-mono">{bp}</span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                  <div className="bg-white rounded-xl p-2 border border-teal-100">
+                    <span className="text-[10px] text-slate-500 block">BP</span>
+                    <span className="font-mono-num text-xs font-bold text-slate-900">
+                      {activeBooking?.vitalsRecorded?.bloodPressure || bp}
+                    </span>
                   </div>
-                  <div className="bg-white/80 rounded-xl p-2 border border-emerald-200/60 shadow-2xs">
-                    <span className="text-[9px] text-slate-500 font-medium block">Pulse</span>
-                    <span className="text-xs font-black text-slate-900 font-mono">{pulse}</span>
+                  <div className="bg-white rounded-xl p-2 border border-teal-100">
+                    <span className="text-[10px] text-slate-500 block">Pulse</span>
+                    <span className="font-mono-num text-xs font-bold text-slate-900">
+                      {activeBooking?.vitalsRecorded?.pulseRate || pulse}
+                    </span>
                   </div>
-                  <div className="bg-white/80 rounded-xl p-2 border border-emerald-200/60 shadow-2xs">
-                    <span className="text-[9px] text-slate-500 font-medium block">SpO2</span>
-                    <span className="text-xs font-black text-slate-900 font-mono">{spo2}</span>
+                  <div className="bg-white rounded-xl p-2 border border-teal-100">
+                    <span className="text-[10px] text-slate-500 block">SpO2</span>
+                    <span className="font-mono-num text-xs font-bold text-slate-900">
+                      {activeBooking?.vitalsRecorded?.spO2 || spo2}
+                    </span>
                   </div>
-                  <div className="bg-white/80 rounded-xl p-2 border border-emerald-200/60 shadow-2xs">
-                    <span className="text-[9px] text-slate-500 font-medium block">Temp</span>
-                    <span className="text-xs font-black text-slate-900 font-mono">{temp}</span>
+                  <div className="bg-white rounded-xl p-2 border border-teal-100">
+                    <span className="text-[10px] text-slate-500 block">Temp</span>
+                    <span className="font-mono-num text-xs font-bold text-slate-900">
+                      {activeBooking?.vitalsRecorded?.temperature || temp}
+                    </span>
                   </div>
                 </div>
 
-                <div className="bg-white/80 rounded-xl p-2 border border-emerald-200/60 text-[10.5px] text-slate-700 leading-tight">
-                  <span className="font-bold text-slate-900 block text-[10px] text-emerald-900 mb-0.5">Clinical Note:</span>
-                  {careNotes}
-                </div>
-
-                <div className="flex items-center justify-between text-[10px] text-emerald-900 pt-1 font-semibold">
-                  <span>Specialist: {specialistName} ({specialistRole})</span>
-                  <span>Govt Council Reg Verified</span>
+                <div className="bg-white rounded-xl p-2.5 border border-teal-100 text-xs text-slate-700">
+                  <span className="font-bold text-teal-900 block mb-0.5">Clinical Note:</span>
+                  {activeBooking?.vitalsRecorded?.nurseNotes || careNotes}
                 </div>
               </div>
 
+              {activeBooking && (
+                (activeBooking.has_review || activeBooking.hasReview || activeBooking.review) && activeBooking.review ? (
+                  <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-3.5 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-extrabold text-slate-900">Your Specialist Review</span>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-white border border-amber-300 font-mono-num font-extrabold text-amber-700">
+                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                        <span>{activeBooking.review.rating}/5</span>
+                      </span>
+                    </div>
+                    {activeBooking.review.tags && activeBooking.review.tags.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeBooking.review.tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-2 py-0.5 rounded-lg bg-white border border-amber-200 text-[10px] font-bold text-slate-700"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {activeBooking.review.reviewText && (
+                      <p className="text-[11px] text-slate-700 italic">&ldquo;{activeBooking.review.reviewText}&rdquo;</p>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setIsRateModalOpen(true)}
+                    className="w-full min-h-[44px] bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 text-xs font-extrabold rounded-xl shadow-2xs transition-all active:scale-[0.98] cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <Star className="w-4 h-4 fill-amber-500 text-amber-600" />
+                    <span>Rate {specialistName}</span>
+                  </button>
+                )
+              )}
+
               <button
+                type="button"
                 onClick={onResetFlow}
-                className="w-full py-2.5 bg-[#084d3e] hover:bg-[#063f33] text-white text-xs font-bold rounded-xl shadow-sm transition-all active:scale-95 cursor-pointer"
+                className="w-full min-h-[44px] bg-teal-800 hover:bg-teal-900 text-white text-xs font-bold rounded-xl shadow-sm transition-all active:scale-[0.98] cursor-pointer"
               >
                 Book Another Visit
               </button>
             </div>
-          ) : activeBooking?.isCompletedByPatient ? (
-            <div className="mt-2.5 bg-amber-50 border border-amber-200 rounded-xl p-3 text-center text-amber-900 text-xs font-bold space-y-1">
-              <p className="font-bold flex items-center justify-center gap-1.5 text-emerald-700">
-                <Check className="w-4 h-4 stroke-[3]" />
-                Confirmed by Patient
+          ) : isWaitingForProvider ? (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 text-center text-amber-900 text-xs font-bold space-y-1">
+              <p className="flex items-center justify-center gap-1.5 text-emerald-700">
+                <Check className="w-4 h-4 stroke-[2.5]" />
+                <span>Confirmed by Patient</span>
               </p>
-              <p className="text-[10px] text-amber-700 font-medium">Waiting for Care Specialist to finalize clinical closure.</p>
+              <p className="text-[11px] text-amber-800 font-medium">
+                Waiting for {specialistName} confirmation to finalize and close the visit.
+              </p>
             </div>
           ) : (
-            <button
-              onClick={async () => {
-                if (activeBooking?.id) {
-                  await updateBookingStatus(activeBooking.id, 'completed', {
-                    bloodPressure: bp.includes('/') ? bp : `${bp}/80`,
-                    pulseRate: pulse.includes('bpm') ? pulse : `${pulse} bpm`,
-                    spO2: spo2.includes('%') ? spo2 : `${spo2}%`,
-                    temperature: temp.includes('°') ? temp : `${temp} °F`,
-                    nurseNotes: careNotes,
-                    recordedAt: new Date().toISOString()
-                  });
-                }
-                await completeBookingByPatient();
-                confetti({
-                  particleCount: 110,
-                  spread: 75,
-                  origin: { y: 0.6 }
-                });
-              }}
-              className="w-full mt-2.5 py-3 bg-[#084d3e] hover:bg-[#063f33] text-white text-xs font-bold rounded-xl shadow-md transition-all active:scale-95 cursor-pointer flex items-center justify-center gap-2"
-            >
-              <Check className="w-4 h-4 stroke-[3]" />
-              <span>Confirm &amp; Record Vitals (Complete Visit)</span>
-            </button>
+            <div className="space-y-2.5">
+              {isWaitingForPatient && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 text-emerald-950 text-xs space-y-1">
+                  <p className="font-bold flex items-center gap-1.5 text-emerald-800">
+                    <Check className="w-4 h-4 stroke-[2.5]" />
+                    <span>Waiting for Your Confirmation</span>
+                  </p>
+                  <p className="text-[11px] text-emerald-800">
+                    {specialistName} has already confirmed visit completion. Tap below to confirm and finalize.
+                  </p>
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={isSubmittingCompletion}
+                onClick={async () => {
+                  if (isSubmittingCompletion || !activeBooking?.id) return;
+                  setIsSubmittingCompletion(true);
+                  try {
+                    const nonCompletingStatus =
+                      activeBooking.status === 'awaiting_completion_confirmation'
+                        ? 'awaiting_completion_confirmation'
+                        : 'in_progress';
+                    await updateBookingStatus(activeBooking.id, nonCompletingStatus, {
+                      bloodPressure: bp.includes('/') ? bp : `${bp}/80`,
+                      pulseRate: pulse.includes('bpm') ? pulse : `${pulse} bpm`,
+                      spO2: spo2.includes('%') ? spo2 : `${spo2}%`,
+                      temperature: temp.includes('°') ? temp : `${temp} °F`,
+                      nurseNotes: careNotes,
+                      recordedAt: new Date().toISOString()
+                    });
+                    const updated = await completeBookingByPatient(activeBooking.id);
+                    if (
+                      updated?.status === 'completed' ||
+                      (updated?.isCompletedByPatient && updated?.isCompletedByProvider)
+                    ) {
+                      confetti({
+                        particleCount: 110,
+                        spread: 75,
+                        origin: { y: 0.6 }
+                      });
+                    }
+                  } finally {
+                    setIsSubmittingCompletion(false);
+                  }
+                }}
+                className="w-full min-h-[46px] bg-teal-800 hover:bg-teal-900 disabled:opacity-60 text-white text-xs font-bold rounded-xl shadow-sm transition-all duration-200 ease-out active:scale-[0.98] cursor-pointer flex items-center justify-center gap-2"
+              >
+                <Check className="w-4 h-4 stroke-[2.5]" />
+                <span>
+                  {isSubmittingCompletion
+                    ? 'Confirming Completion...'
+                    : isWaitingForPatient
+                    ? 'Confirm Specialist Completion & Finalize'
+                    : 'Confirm & Complete Visit'}
+                </span>
+              </button>
+            </div>
           )}
         </div>
 
-        {/* Support Card: "We're here for you" */}
-        <div className="bg-white rounded-xl p-3 border border-slate-200/80 shadow-2xs flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-100 flex items-center justify-center shrink-0">
-              <Headphones className="w-5 h-5 text-emerald-700" />
+        {/* Support Card */}
+        <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-2xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+              <Headphones className="w-4 h-4" />
             </div>
-            <div>
-              <h5 className="text-[11px] font-bold text-slate-900 leading-tight">
-                We're here for you
-              </h5>
-              <p className="text-[9.5px] text-slate-500 font-medium leading-tight mt-0.5">
-                For any help, contact our support team.
-              </p>
+            <div className="min-w-0">
+              <h5 className="text-xs font-bold text-slate-900 truncate">24/7 Clinical Helpline</h5>
+              <p className="text-[11px] text-slate-500 truncate">Need help during this visit?</p>
             </div>
           </div>
 
           <button
+            type="button"
             onClick={onCallSupportClick}
-            className="flex items-center gap-1 bg-[#084d3e] hover:bg-[#063f33] text-white text-[10px] font-bold px-2.5 py-1.5 rounded-lg shadow-2xs shrink-0 active:scale-95 transition-all cursor-pointer"
+            className="flex items-center gap-1.5 bg-teal-800 hover:bg-teal-900 text-white text-xs font-bold px-3 min-h-[40px] rounded-xl shrink-0 active:scale-[0.97] transition-all cursor-pointer"
           >
-            <Phone className="w-3 h-3" />
-            <span>1-800-MAP2MEDIC</span>
+            <Phone className="w-3.5 h-3.5" />
+            <span>Call SOS</span>
           </button>
         </div>
       </div>
+
+      <RateVisitModal
+        booking={activeBooking || null}
+        isOpen={isRateModalOpen}
+        onClose={() => setIsRateModalOpen(false)}
+      />
     </div>
   );
 };

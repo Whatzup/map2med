@@ -1,29 +1,32 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { 
-  UserCheck, 
-  ShieldCheck, 
-  MapPin, 
-  Clock, 
-  Bell, 
-  Check, 
-  ArrowRight, 
-  Star, 
-  Zap, 
-  Users, 
-  AlertCircle, 
-  RotateCcw, 
-  Sparkles, 
+import {
+  UserCheck,
+  ShieldCheck,
+  MapPin,
+  Clock,
+  Bell,
+  Check,
+  ArrowRight,
+  Star,
+  Zap,
+  Users,
+  AlertCircle,
+  RotateCcw,
   Timer,
-  CheckCircle2,
   XCircle,
-  Phone,
   Loader2
 } from 'lucide-react';
 import { HeaderBar } from './HeaderBar';
 import { RadarScanner } from './RadarScanner';
-import { MATCHING_CRITERIA } from '../../data/flowMockData';
+import { MediaThumb, CARE_IMAGE_ASSETS } from './MedicalIllustrations';
 import { useCareX } from '../../context/CareXContext';
-import { HealthcareProvider } from '../../types/carex';
+
+const DISPATCH_CRITERIA_LABELS = [
+  { id: 'skills', title: 'Skills & Expertise', desc: 'Matching certified nursing specialists' },
+  { id: 'service', title: 'Service Ability', desc: 'Verifying sterile kit capability' },
+  { id: 'distance', title: 'Distance', desc: 'Finding nearest available clinicians' },
+  { id: 'availability', title: 'Availability', desc: 'Confirming instant slot readiness' },
+] as const;
 
 interface Screen3AssignmentProps {
   bookingId?: string;
@@ -42,6 +45,13 @@ interface RequestState {
   passNumber?: number;
   message?: string;
   providerId?: string;
+  selectedProviderId?: string;
+  selectedProviderSummary?: {
+    id?: string;
+    name?: string;
+    title?: string;
+    avatar?: string;
+  } | null;
   provider?: any;
 }
 
@@ -50,29 +60,30 @@ export const Screen3Assignment: React.FC<Screen3AssignmentProps> = ({
   onSpecialistAssigned,
   onAddressClick,
   onCallSupportClick,
-  onTabChange,
   deliveryAddress
 }) => {
-  const { 
-    activeBooking, 
-    providers, 
-    fetchEligibleProviders, 
-    sendBookingRequestToProvider, 
-    checkBookingRequestStatus, 
+  const {
+    activeBooking,
+    providers,
+    fetchEligibleProviders,
+    sendBookingRequestToProvider,
+    checkBookingRequestStatus,
     switchToAutoAssign,
     retryBookingDispatch,
     cancelBooking,
     refreshData,
-    showToast 
+    subscribeRealtimeEvent,
+    isRealtimeConnected,
+    showToast
   } = useCareX();
 
   const currentBookingId = bookingId || activeBooking?.id || '';
   const currentMode = (activeBooking?.assignmentMode || 'AUTO').toUpperCase();
 
-  // Local state for manual self-selection
   const [assignmentMode, setAssignmentMode] = useState<'AUTO' | 'MANUAL'>(currentMode as 'AUTO' | 'MANUAL');
   const [eligibleProviders, setEligibleProviders] = useState<any[]>([]);
   const [isLoadingProviders, setIsLoadingProviders] = useState(false);
+  const [providersError, setProvidersError] = useState<string | null>(null);
   const [requestState, setRequestState] = useState<RequestState>({
     status: 'NONE',
     remainingSeconds: 0
@@ -81,18 +92,20 @@ export const Screen3Assignment: React.FC<Screen3AssignmentProps> = ({
   const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
   const [isRetryingDispatch, setIsRetryingDispatch] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
+  const [isCancelModalOpen, setIsCancelModalOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('Feeling better / No longer needed');
   const hasTransitionedRef = useRef(false);
+  const wasConnectedRef = useRef(isRealtimeConnected);
 
-  // Sync assignmentMode when activeBooking changes
   useEffect(() => {
     if (activeBooking?.assignmentMode) {
       setAssignmentMode(activeBooking.assignmentMode);
     }
   }, [activeBooking?.assignmentMode]);
 
-  // Load eligible providers when in MANUAL mode (always live DB query with bookingId exclusion)
   const loadEligibleProviders = useCallback(async () => {
     setIsLoadingProviders(true);
+    setProvidersError(null);
     try {
       const serviceIds: string[] = [];
       if (activeBooking?.bookingItems && Array.isArray(activeBooking.bookingItems)) {
@@ -103,11 +116,12 @@ export const Screen3Assignment: React.FC<Screen3AssignmentProps> = ({
       if (serviceIds.length === 0 && activeBooking?.serviceId) {
         serviceIds.push(activeBooking.serviceId);
       }
-      const data = await fetchEligibleProviders(serviceIds, undefined, undefined, currentBookingId || undefined);
+      const data = await fetchEligibleProviders(serviceIds, undefined, undefined, currentBookingId || undefined, 'choose');
       setEligibleProviders(Array.isArray(data) ? data : []);
-    } catch (e) {
+    } catch (e: any) {
       console.warn('Failed to load eligible providers:', e);
       setEligibleProviders([]);
+      setProvidersError(e?.message || 'Database Connection Error / Service Unavailable');
     } finally {
       setIsLoadingProviders(false);
     }
@@ -118,9 +132,6 @@ export const Screen3Assignment: React.FC<Screen3AssignmentProps> = ({
       loadEligibleProviders();
     }
   }, [assignmentMode, loadEligibleProviders]);
-
-  // Polling for 20-second request lifecycle state
-  const pollTimerRef = useRef<NodeJS.Timeout | null>(null);
 
   const pollRequestStatus = useCallback(async () => {
     if (!currentBookingId) return;
@@ -134,23 +145,28 @@ export const Screen3Assignment: React.FC<Screen3AssignmentProps> = ({
         passNumber: statusData.passNumber,
         message: statusData.message,
         providerId: statusData.providerId,
+        selectedProviderId: statusData.selectedProviderId,
+        selectedProviderSummary: statusData.selectedProviderSummary || null,
         provider: statusData.provider
       });
 
-      if (statusData.providerId && statusData.status === 'ACCEPTED') {
-        setSelectedProviderId(statusData.providerId);
+      const resolvedSelectedId = statusData.providerId || statusData.selectedProviderId;
+      if (resolvedSelectedId && (statusData.status === 'ACCEPTED' || (statusData.assignmentMode || assignmentMode) === 'MANUAL')) {
+        setSelectedProviderId(resolvedSelectedId);
       }
 
-      if (statusData.status === 'REJECTED' && assignmentMode === 'MANUAL') {
+      if (
+        statusData.status === 'REJECTED' ||
+        statusData.status === 'EXPIRED' ||
+        statusData.status === 'NO_PROVIDER_AVAILABLE'
+      ) {
         loadEligibleProviders();
       }
 
-      // If accepted, refresh state and auto-transition to Screen 4
       if (statusData.status === 'ACCEPTED' && !hasTransitionedRef.current) {
         hasTransitionedRef.current = true;
-        if (pollTimerRef.current) clearInterval(pollTimerRef.current);
         await refreshData();
-        showToast('Specialist Confirmed! 🎉', `${statusData.provider?.name || 'Care Specialist'} accepted your visit.`, 'success');
+        showToast('Specialist Confirmed!', `${statusData.provider?.name || 'Care Specialist'} accepted your visit.`, 'success');
         setTimeout(() => {
           onSpecialistAssigned?.();
         }, 900);
@@ -158,39 +174,143 @@ export const Screen3Assignment: React.FC<Screen3AssignmentProps> = ({
     }
   }, [currentBookingId, checkBookingRequestStatus, assignmentMode, loadEligibleProviders, refreshData, showToast, onSpecialistAssigned]);
 
+  // Fetch initial snapshot once on mount / booking change
   useEffect(() => {
     if (!currentBookingId) return;
     hasTransitionedRef.current = false;
-
     pollRequestStatus();
-    pollTimerRef.current = setInterval(() => {
-      pollRequestStatus();
-    }, 1000);
-
-    return () => {
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-      }
-    };
   }, [currentBookingId, pollRequestStatus]);
 
-  // Also trigger transition if activeBooking synced from Context polling reaches post-acceptance
+  // Re-sync once when WebSocket reconnects after a drop
+  useEffect(() => {
+    const justReconnected = !wasConnectedRef.current && isRealtimeConnected;
+    wasConnectedRef.current = isRealtimeConnected;
+    if (justReconnected && currentBookingId) {
+      pollRequestStatus();
+    }
+  }, [isRealtimeConnected, currentBookingId, pollRequestStatus]);
+
+  // Subscribe to real-time WebSocket dispatch & booking events
+  useEffect(() => {
+    if (!currentBookingId) return;
+    return subscribeRealtimeEvent((event) => {
+      const eventBookingId = event.bookingId || event.booking?.id;
+      if (eventBookingId !== currentBookingId) return;
+
+      if (event.type === 'dispatch_offer' || event.type === 'dispatch_rerouted') {
+        const nextRemaining = Number(event.remainingSeconds ?? event.expiresInSeconds ?? 20);
+        const mode = (event.assignmentMode || assignmentMode).toUpperCase();
+        setRequestState((prev) => ({
+          ...prev,
+          status: 'PENDING',
+          remainingSeconds: Number.isFinite(nextRemaining) && nextRemaining > 0 ? nextRemaining : 20,
+          requestId: event.requestId || prev.requestId,
+          attemptNumber: event.attemptNumber ?? prev.attemptNumber,
+          passNumber: event.passNumber ?? prev.passNumber,
+          message: event.message || prev.message,
+          selectedProviderId: mode === 'MANUAL' ? (event.providerId || prev.selectedProviderId) : undefined,
+          selectedProviderSummary: (event as any).selectedProviderSummary || prev.selectedProviderSummary || null,
+        }));
+        if (mode === 'MANUAL' && event.providerId) {
+          setSelectedProviderId(event.providerId);
+        }
+      } else if (event.type === 'dispatch_expired') {
+        setRequestState((prev) =>
+          prev.status === 'ACCEPTED'
+            ? prev
+            : {
+                ...prev,
+                status: 'EXPIRED',
+                remainingSeconds: 0,
+                message: event.message || 'No response within the 20-second window.',
+              }
+        );
+        loadEligibleProviders();
+      } else if (event.type === 'booking_declined') {
+        setRequestState((prev) =>
+          prev.status === 'ACCEPTED'
+            ? prev
+            : {
+                ...prev,
+                status: 'REJECTED',
+                remainingSeconds: 0,
+                message: event.message || 'The practitioner declined this request.',
+              }
+        );
+        loadEligibleProviders();
+      } else if (event.type === 'no_provider_available') {
+        setRequestState((prev) => ({
+          ...prev,
+          status: 'NO_PROVIDER_AVAILABLE',
+          remainingSeconds: 0,
+          message: event.message || 'No providers are currently available. Please retry or choose another specialist.',
+        }));
+        loadEligibleProviders();
+      } else if (event.type === 'booking_accepted') {
+        const acceptedProvider = event.provider || (event.booking?.providerId ? {
+          id: event.booking.providerId,
+          name: event.booking.providerName,
+          title: event.booking.providerTitle,
+          avatar: event.booking.providerAvatar,
+        } : undefined);
+        setRequestState((prev) => ({
+          ...prev,
+          status: 'ACCEPTED',
+          remainingSeconds: 0,
+          providerId: event.providerId || event.booking?.providerId,
+          provider: acceptedProvider || prev.provider,
+        }));
+        if (event.providerId) {
+          setSelectedProviderId(event.providerId);
+        }
+        if (!hasTransitionedRef.current) {
+          hasTransitionedRef.current = true;
+          showToast(
+            'Specialist Confirmed!',
+            `${acceptedProvider?.name || event.providerName || 'Care Specialist'} accepted your visit.`,
+            'success'
+          );
+          setTimeout(() => {
+            onSpecialistAssigned?.();
+          }, 900);
+        }
+      } else if (event.type === 'booking_cancelled') {
+        setRequestState((prev) => ({
+          ...prev,
+          status: 'CANCELLED',
+          remainingSeconds: 0,
+        }));
+      }
+    });
+  }, [currentBookingId, assignmentMode, subscribeRealtimeEvent, loadEligibleProviders, showToast, onSpecialistAssigned]);
+
+  // Purely client-side 1s visual countdown tick while offer is PENDING
+  useEffect(() => {
+    if (requestState.status !== 'PENDING' || requestState.remainingSeconds <= 0) return;
+    const timer = window.setInterval(() => {
+      setRequestState((prev) => {
+        if (prev.status !== 'PENDING' || prev.remainingSeconds <= 0) return prev;
+        return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [requestState.status, requestState.remainingSeconds > 0]);
+
   useEffect(() => {
     const s = (activeBooking?.status || '').toLowerCase();
     if (!hasTransitionedRef.current && ['accepted', 'assigned', 'enroute', 'en_route', 'on_the_way', 'arrived', 'in_progress'].includes(s)) {
       hasTransitionedRef.current = true;
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
       setTimeout(() => {
         onSpecialistAssigned?.();
       }, 600);
     }
   }, [activeBooking?.status, onSpecialistAssigned]);
 
-  // Handle Send Request to Provider (20-second timer)
   const handleSendRequest = async (providerId: string) => {
-    if (!currentBookingId) return;
+    if (!currentBookingId || isSubmittingRequest) return;
     setIsSubmittingRequest(true);
     setSelectedProviderId(providerId);
+    const chosenProv = eligibleProviders.find((p) => p.id === providerId);
     try {
       const res = await sendBookingRequestToProvider(currentBookingId, providerId);
       if (res && res.success) {
@@ -198,38 +318,68 @@ export const Screen3Assignment: React.FC<Screen3AssignmentProps> = ({
           status: 'PENDING',
           remainingSeconds: 20,
           requestId: res.requestId,
-          message: res.message
+          attemptNumber: res.attemptNumber || 1,
+          selectedProviderId: providerId,
+          selectedProviderSummary: chosenProv
+            ? {
+                id: chosenProv.id,
+                name: chosenProv.name,
+                title: chosenProv.title,
+                avatar: chosenProv.avatar,
+              }
+            : null,
+          message: res.message,
         });
       } else {
+        setRequestState({ status: 'REJECTED', remainingSeconds: 0, message: res?.error || 'Selected provider is no longer available.' });
         loadEligibleProviders();
       }
     } catch (err) {
       console.warn('Error sending request:', err);
+      loadEligibleProviders();
     } finally {
       setIsSubmittingRequest(false);
     }
   };
 
-  // Handle Switch to Auto-Assign (stays on Screen 3 polling until provider accepts!)
   const handleSwitchToAuto = async () => {
     if (!currentBookingId) return;
     setAssignmentMode('AUTO');
     setSelectedProviderId(null);
     setRequestState({ status: 'PENDING', remainingSeconds: 20, message: 'Finding and confirming your care provider...' });
-    await switchToAutoAssign(currentBookingId);
+    const res = await switchToAutoAssign(currentBookingId);
+    if (!res || (res.status || '').toUpperCase() === 'NO_PROVIDER_AVAILABLE') {
+      setRequestState({
+        status: 'NO_PROVIDER_AVAILABLE',
+        remainingSeconds: 0,
+        message: res?.message || 'No providers are currently available. Please retry or select from available specialists.',
+      });
+      loadEligibleProviders();
+      return;
+    }
     pollRequestStatus();
   };
 
-  // Handle Retry Dispatch when all providers exhausted
   const handleRetryDispatch = async () => {
     if (!currentBookingId || isRetryingDispatch) return;
     setIsRetryingDispatch(true);
     try {
       const res = await retryBookingDispatch(currentBookingId);
-      if (res?.status === 'NO_PROVIDER_AVAILABLE') {
-        setRequestState({ status: 'NO_PROVIDER_AVAILABLE', remainingSeconds: 0, message: res.message });
+      const resStatus = (res?.status || '').toUpperCase();
+      if (!res || resStatus === 'NO_PROVIDER_AVAILABLE') {
+        setRequestState({
+          status: 'NO_PROVIDER_AVAILABLE',
+          remainingSeconds: 0,
+          message: res?.message || 'No providers are currently available.',
+        });
+        loadEligibleProviders();
       } else {
-        setRequestState({ status: 'PENDING', remainingSeconds: 20, requestId: res?.requestId, message: res?.message });
+        setRequestState({
+          status: 'PENDING',
+          remainingSeconds: 20,
+          requestId: res?.requestId,
+          message: res?.message,
+        });
       }
       pollRequestStatus();
     } finally {
@@ -237,19 +387,15 @@ export const Screen3Assignment: React.FC<Screen3AssignmentProps> = ({
     }
   };
 
-  // Handle Cancel Visit from Assignment Screen
   const handleCancelFromAssignment = async () => {
     const targetId = activeBooking?.id || currentBookingId;
     if (!targetId || isCancelling) return;
     setIsCancelling(true);
     try {
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
-      await cancelBooking(targetId, 'Cancelled during specialist matching');
-      onTabChange?.('home');
+      await cancelBooking(targetId, cancelReason.trim() || 'Cancelled during specialist matching');
+      setIsCancelModalOpen(false);
     } catch (err: any) {
+      setIsCancelModalOpen(false);
       showToast('Cannot Cancel Visit', err?.message || 'Unable to cancel this visit.', 'error');
     } finally {
       setIsCancelling(false);
@@ -260,20 +406,20 @@ export const Screen3Assignment: React.FC<Screen3AssignmentProps> = ({
   const isAccepted = requestState.status === 'ACCEPTED' || ['accepted', 'assigned', 'enroute', 'en_route', 'on_the_way', 'arrived', 'in_progress'].includes(activeStatusLower);
   const isNoProviderAvailable = !isAccepted && (requestState.status === 'NO_PROVIDER_AVAILABLE' || activeStatusLower === 'no_provider_available');
 
-  // Strict privacy: ONLY read accepted provider details AFTER acceptance!
+  // Strict privacy: ONLY read accepted provider details AFTER acceptance
   const confirmedProvider = isAccepted
     ? (requestState.provider || (activeBooking?.providerId ? providers.find(p => p.id === activeBooking.providerId) : undefined))
     : undefined;
   const confirmedName = isAccepted ? (confirmedProvider?.name || activeBooking?.providerName || 'Care Specialist') : 'Matching in Progress';
   const confirmedTitle = isAccepted ? (confirmedProvider?.title || activeBooking?.providerTitle || 'Registered Nurse (RN)') : 'Verified Dispatch';
-  const confirmedAvatar = isAccepted ? (confirmedProvider?.avatar || activeBooking?.providerAvatar || '/assets/ui/hero_doctor_seamless.jpg') : '/assets/ui/hero_doctor_seamless.jpg';
+  const confirmedAvatar = isAccepted ? (confirmedProvider?.avatar || activeBooking?.providerAvatar || CARE_IMAGE_ASSETS.vitalsCheckup) : CARE_IMAGE_ASSETS.vitalsCheckup;
 
   const steps = [
     { label: 'Confirmed', state: 'completed' },
     { label: isAccepted ? 'Accepted' : 'Matching', state: isAccepted ? 'completed' : 'current' },
     { label: 'On the way', state: isAccepted ? 'current' : 'upcoming' },
     { label: 'Arriving', state: 'upcoming' },
-    { label: 'Service Started', state: 'upcoming' },
+    { label: 'Care Started', state: 'upcoming' },
   ];
 
   const isPending = !isAccepted && !isNoProviderAvailable && requestState.status === 'PENDING';
@@ -282,100 +428,88 @@ export const Screen3Assignment: React.FC<Screen3AssignmentProps> = ({
   const isFailed = isExpired || isRejected;
 
   return (
-    <div className="flex-1 flex flex-col bg-[#f8faf9] text-slate-800 text-left">
-      {/* Top Header */}
-      <HeaderBar 
-        currentAddress={deliveryAddress} 
-        onAddressClick={onAddressClick} 
-        onCallSupportClick={onCallSupportClick} 
+    <div className="flex-1 flex flex-col bg-[#f6f8f7] text-slate-900 text-left min-h-screen">
+      <HeaderBar
+        currentAddress={deliveryAddress}
+        onAddressClick={onAddressClick}
+        onCallSupportClick={onCallSupportClick}
       />
 
-      {/* Scrollable Content */}
-      <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3.5 scrollbar-thin pb-36">
-        
-        {/* Booking Confirmed Hero Banner */}
-        <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-[#064e3b] via-[#065f46] to-[#047857] text-white p-4 shadow-lg border border-emerald-800">
-          <div className="relative z-10 pr-24">
-            <div className="w-8 h-8 rounded-full bg-white/20 backdrop-blur-xs flex items-center justify-center mb-2 border border-white/40">
-              <Check className="w-5 h-5 text-emerald-200 stroke-[3]" />
-            </div>
+      <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-4 pb-36 max-w-4xl mx-auto w-full">
 
-            <h2 className="text-base font-extrabold tracking-tight">
-              {isAccepted
-                ? 'Specialist Confirmed!'
-                : isNoProviderAvailable
-                ? 'All Nearby Providers Busy'
-                : 'Booking Confirmed!'}
-            </h2>
-            <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-              <span className="text-[10px] font-mono text-emerald-200">ID #{currentBookingId}</span>
-              <span className="inline-flex items-center gap-1 bg-emerald-500/30 text-emerald-100 text-[9px] font-bold px-1.5 py-0.5 rounded border border-emerald-400/40">
-                <Check className="w-2.5 h-2.5 stroke-[3] text-emerald-200" />
-                <span>Payment Received</span>
-              </span>
-              <span className="inline-flex items-center gap-1 bg-white/20 text-white text-[9px] font-black px-1.5 py-0.5 rounded uppercase tracking-wider">
+        {/* Hero Status Card */}
+        <div className="rounded-2xl bg-gradient-to-br from-teal-900 via-teal-800 to-emerald-800 text-white p-4 sm:p-5 shadow-md flex items-center justify-between gap-3">
+          <div className="space-y-1.5 min-w-0 flex-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-mono-num text-[11px] font-bold text-emerald-200">#{currentBookingId}</span>
+              <span className="text-[10px] font-bold uppercase tracking-wider bg-white/15 px-2 py-0.5 rounded">
                 {assignmentMode === 'MANUAL' ? 'Self-Selection' : 'Auto-Assign'}
               </span>
             </div>
-
-            <p className="text-[10px] text-emerald-100 font-medium leading-relaxed mt-1.5 opacity-90">
+            <h2 className="text-base sm:text-xl font-bold leading-snug">
               {isAccepted
-                ? `Confirmed: ${confirmedName} (${confirmedTitle}) has accepted your visit.`
+                ? 'Specialist Confirmed'
                 : isNoProviderAvailable
-                ? 'All matched providers are currently busy or did not accept in time. Tap Retry Dispatch below.'
+                ? 'All Nearby Providers Busy'
+                : 'Booking Confirmed'}
+            </h2>
+            <p className="text-xs text-teal-100/90 leading-relaxed">
+              {isAccepted
+                ? `${confirmedName} accepted your visit.`
+                : isNoProviderAvailable
+                ? 'Nearby clinicians are busy right now. Tap Retry Dispatch below.'
                 : assignmentMode === 'MANUAL'
-                ? 'Select an eligible verified specialist nearby and send a direct 20-second booking request.'
-                : 'Finding and confirming your care provider... Identity unlocks once accepted.'}
+                ? 'Select a verified clinician below for a 20-second direct request.'
+                : 'Matching your visit with the nearest verified clinician.'}
             </p>
           </div>
 
-          <div className="absolute right-3 bottom-2.5 pointer-events-none flex items-center justify-end">
+          <div className="shrink-0">
             {isAccepted ? (
-              <div className="relative w-24 h-24 rounded-2xl overflow-hidden border border-white/20 shadow-2xl bg-gradient-to-t from-emerald-950/70 via-transparent to-transparent backdrop-blur-xs">
-                <img 
-                  src={confirmedAvatar} 
-                  alt={confirmedName} 
-                  className="w-full h-full object-cover object-top select-none"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#064e3b]/85 via-transparent to-transparent pointer-events-none"></div>
-              </div>
+              <MediaThumb
+                src={confirmedAvatar}
+                alt={confirmedName}
+                aspectClass="aspect-[4/3]"
+                imgClassName="object-top"
+                className="w-24 sm:w-28 rounded-xl ring-1 ring-white/25 shadow-md"
+              />
             ) : (
-              <div className="w-20 h-20 rounded-2xl border border-emerald-400/30 bg-emerald-950/60 flex items-center justify-center shadow-inner">
-                <ShieldCheck className="w-9 h-9 text-emerald-300 animate-pulse" />
+              <div className="w-16 h-16 rounded-2xl border border-white/20 bg-white/10 flex items-center justify-center">
+                <ShieldCheck className="w-8 h-8 text-emerald-200" />
               </div>
             )}
           </div>
         </div>
 
         {/* 5-Step Process Tracker */}
-        <div className="bg-white rounded-xl p-3 border border-slate-200/80 shadow-2xs">
+        <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-2xs">
           <div className="flex items-center justify-between relative">
-            <div className="absolute top-3 left-4 right-4 h-0.5 bg-slate-200 -z-0"></div>
-            <div className="absolute top-3 left-4 w-1/4 h-0.5 bg-emerald-600 -z-0"></div>
+            <div className="absolute top-3 left-4 right-4 h-0.5 bg-slate-200 z-0" />
+            <div className="absolute top-3 left-4 w-1/4 h-0.5 bg-teal-700 z-0" />
 
             {steps.map((step, idx) => (
               <div key={step.label} className="flex flex-col items-center z-10">
                 <div
                   className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold transition-all ${
                     step.state === 'completed'
-                      ? 'bg-emerald-600 text-white shadow-xs'
+                      ? 'bg-teal-700 text-white'
                       : step.state === 'current'
-                      ? 'bg-emerald-100 text-emerald-800 border-2 border-emerald-600 ring-2 ring-emerald-400/30 animate-pulse'
+                      ? 'bg-teal-100 text-teal-900 border-2 border-teal-700'
                       : 'bg-white text-slate-400 border border-slate-300'
                   }`}
                 >
                   {step.state === 'completed' ? (
-                    <Check className="w-3.5 h-3.5 stroke-[3]" />
+                    <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                   ) : (
                     <span>{idx + 1}</span>
                   )}
                 </div>
                 <span
-                  className={`text-[8.5px] mt-1 text-center font-medium ${
+                  className={`text-[10px] mt-1 text-center ${
                     step.state === 'current'
-                      ? 'font-bold text-emerald-800'
+                      ? 'font-bold text-teal-900'
                       : step.state === 'completed'
-                      ? 'text-slate-700'
+                      ? 'font-medium text-slate-700'
                       : 'text-slate-400'
                   }`}
                 >
@@ -386,507 +520,437 @@ export const Screen3Assignment: React.FC<Screen3AssignmentProps> = ({
           </div>
         </div>
 
-        {/* ========================================================================= */}
-        {/* MODE 1: MANUAL PATIENT SELF-SELECTION OF PROVIDER (WITH 15S COUNTDOWN)   */}
-        {/* ========================================================================= */}
-        {assignmentMode === 'MANUAL' && (
-          <div className="space-y-3 animate-in fade-in duration-150">
-            
-            {/* Header row with switch to auto option */}
-            <div className="flex items-center justify-between bg-white p-3 rounded-xl border border-slate-200/90 shadow-2xs">
-              <div>
-                <h3 className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-                  <Users className="w-4 h-4 text-emerald-700" />
-                  <span>Choose Care Specialist</span>
-                </h3>
-                <p className="text-[10px] text-slate-500">
-                  Sorted by Skill Match (100%) &amp; Distance
-                </p>
+        {/* ACCEPTED CONFIRMATION STATE */}
+        {isAccepted ? (
+          <div className="bg-emerald-50 border border-emerald-300 rounded-2xl p-4 space-y-3">
+            <div className="flex items-center gap-3">
+              <MediaThumb
+                src={confirmedAvatar}
+                alt={confirmedName}
+                className="w-14 h-14 rounded-2xl shrink-0"
+                imgClassName="object-top"
+              />
+              <div className="min-w-0 flex-1">
+                <span className="text-[10px] font-bold uppercase text-emerald-700 block">Confirmed</span>
+                <h4 className="text-sm font-bold text-emerald-950 truncate">{confirmedName}</h4>
+                <p className="text-xs text-emerald-800 truncate">{confirmedTitle}</p>
               </div>
-
-              <button
-                type="button"
-                onClick={handleSwitchToAuto}
-                className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg text-[10.5px] font-extrabold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
-              >
-                <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
-                <span>Switch to Auto-Assign</span>
-              </button>
             </div>
-
-            {/* TIMEOUT / REJECTED PROMINENT ALERT BANNER */}
-            {isFailed && (
-              <div className="bg-rose-50 border-2 border-rose-300 rounded-xl p-3 shadow-xs space-y-2 animate-in zoom-in-95 duration-200">
-                <div className="flex items-start gap-2.5">
-                  <div className="w-7 h-7 rounded-full bg-rose-100 text-rose-700 flex items-center justify-center shrink-0 mt-0.5">
-                    <AlertCircle className="w-4 h-4 text-rose-600 stroke-[2.5]" />
-                  </div>
-                  <div className="min-w-0">
-                    <h4 className="text-xs font-black text-rose-950 leading-tight">
-                      Provider Not Available — Request Not Accepted
-                    </h4>
-                    <p className="text-[10.5px] text-rose-800 mt-0.5 font-medium leading-snug">
-                      {isRejected
-                        ? 'The practitioner declined this request and will not be re-routed for this visit.'
-                        : 'The care specialist did not accept the request within the 20-second response window.'}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="pt-2 border-t border-rose-200/80 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] font-bold text-rose-900 mr-1">Recovery Actions:</span>
-                  
-                  {/* Action 1: Send Again (ONLY if timed out, never if declined) */}
-                  {selectedProviderId && !isRejected && (
-                    <button
-                      type="button"
-                      onClick={() => handleSendRequest(selectedProviderId)}
-                      className="px-2.5 py-1 bg-white hover:bg-rose-100/60 text-rose-800 border border-rose-300 rounded-lg text-[10px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors"
-                    >
-                      <RotateCcw className="w-3 h-3 text-rose-600" />
-                      <span>Send Again (20s)</span>
-                    </button>
-                  )}
-
-                  {/* Action 2: Select Another Provider */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRequestState({ status: 'NONE', remainingSeconds: 0 });
-                      setSelectedProviderId(null);
-                      loadEligibleProviders();
-                    }}
-                    className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-[10px] font-extrabold flex items-center gap-1 cursor-pointer transition-colors"
-                  >
-                    <Users className="w-3 h-3 text-slate-600" />
-                    <span>Select Another</span>
-                  </button>
-
-                  {/* Action 3: Auto-Assign Best Available */}
-                  <button
-                    type="button"
-                    onClick={handleSwitchToAuto}
-                    className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-[10px] font-black flex items-center gap-1 cursor-pointer transition-colors shadow-2xs"
-                  >
-                    <Zap className="w-3 h-3 text-amber-300 fill-amber-300" />
-                    <span>Auto-Assign Best</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* ACCEPTED CELEBRATION BANNER (Unlocks verified identity) */}
-            {isAccepted && (
-              <div className="bg-emerald-50 border-2 border-emerald-400 rounded-xl p-3 shadow-xs space-y-1.5 animate-in zoom-in-95 duration-200">
-                <div className="flex items-center gap-2">
-                  <div className="w-6 h-6 rounded-full bg-emerald-600 text-white flex items-center justify-center">
-                    <Check className="w-4 h-4 stroke-[3]" />
-                  </div>
-                  <h4 className="text-xs font-black text-emerald-950">
-                    Request Accepted by {confirmedName}!
-                  </h4>
-                </div>
-                <p className="text-[10.5px] text-emerald-800 font-medium">
-                  {confirmedTitle} confirmed. Opening live transit tracking &amp; masked call bridge...
-                </p>
-              </div>
-            )}
-
-            {/* ACTIVE 20-SECOND COUNTDOWN PROGRESS BAR */}
-            {isPending && (
-              <div className="bg-amber-50/90 border-2 border-amber-300 rounded-xl p-3 shadow-xs space-y-2 animate-in fade-in duration-200">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Timer className="w-4 h-4 text-amber-700 animate-spin" />
-                    <div>
-                      <h4 className="text-xs font-black text-amber-950">
-                        Waiting for Provider Confirmation
-                      </h4>
-                      <p className="text-[10px] text-amber-800 font-medium">
-                        {requestState.message || 'Finding and confirming your care provider...'}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Synchronized 20s Countdown badge */}
-                  <div className="text-right">
-                    <span className="font-mono text-base font-black text-amber-950 tracking-wider">
-                      00:{String(requestState.remainingSeconds).padStart(2, '0')}
-                    </span>
-                    <span className="block text-[8.5px] font-bold text-amber-700 uppercase">
-                      20s Window
-                    </span>
-                  </div>
-                </div>
-
-                {/* Visual Progress Bar (20s to 0s) */}
-                <div className="w-full bg-amber-200/80 rounded-full h-2 overflow-hidden">
-                  <div 
-                    className="bg-amber-600 h-full transition-all duration-1000 ease-linear rounded-full"
-                    style={{ width: `${Math.min(100, Math.max(0, (requestState.remainingSeconds / 20) * 100))}%` }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* PROVIDERS LIST */}
-            <div className="space-y-2.5">
-              {isLoadingProviders ? (
-                <div className="p-8 text-center bg-white rounded-xl border border-slate-200">
-                  <RadarScanner autoProgress={false} />
-                  <p className="text-xs font-bold text-slate-600 mt-2">Querying database for 100% skill matches...</p>
-                </div>
-              ) : eligibleProviders.length === 0 ? (
-                <div className="p-6 text-center bg-white rounded-xl border border-slate-200">
-                  <p className="text-xs font-bold text-slate-700">No available specialists in this instant radius.</p>
-                  <button
-                    onClick={handleSwitchToAuto}
-                    className="mt-3 px-3 py-1.5 bg-emerald-700 text-white rounded-lg text-xs font-bold"
-                  >
-                    Auto-Assign Next Nearest Specialist
-                  </button>
-                </div>
-              ) : (
-                eligibleProviders.map((prov, index) => {
-                  const isThisSelected = selectedProviderId === prov.id;
-                  const isThisPending = isThisSelected && isPending;
-                  const isThisFailed = isThisSelected && isFailed;
-                  const isThisAccepted = isThisSelected && isAccepted;
-                  const isCardLocked = isPending && !isThisSelected;
-
-                  return (
-                    <div
-                      key={prov.id}
-                      className={`p-3.5 rounded-2xl border transition-all text-left bg-white ${
-                        isThisPending
-                          ? 'border-amber-500 ring-2 ring-amber-400/80 shadow-md bg-amber-50/20'
-                          : isThisAccepted
-                          ? 'border-emerald-600 ring-2 ring-emerald-500 shadow-md bg-emerald-50/30'
-                          : isThisFailed
-                          ? 'border-rose-400 ring-1 ring-rose-300 bg-rose-50/20 shadow-xs'
-                          : 'border-slate-200/90 hover:border-emerald-500/80 shadow-2xs'
-                      } ${isCardLocked ? 'opacity-50 pointer-events-none' : ''}`}
-                    >
-                      <div className="flex items-start gap-3">
-                        {/* Avatar */}
-                        <div className="relative shrink-0">
-                          <img
-                            src={prov.avatar || '/assets/ui/hero_doctor_seamless.jpg'}
-                            alt={prov.name}
-                            className="w-13 h-13 rounded-2xl object-cover border border-slate-200 shadow-xs"
-                          />
-                          <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-500 text-white text-[8px] font-black flex items-center justify-center border-2 border-white">
-                            #{index + 1}
-                          </span>
-                        </div>
-
-                        {/* Details */}
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-1 flex-wrap">
-                            <h4 className="text-xs font-black text-slate-900 truncate">
-                              {prov.name}
-                            </h4>
-                            <span className="text-[9.5px] font-extrabold text-amber-500 flex items-center gap-0.5">
-                              <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
-                              <span>{prov.rating || 4.9}</span>
-                              <span className="text-slate-400 font-medium">({prov.reviewCount || 142})</span>
-                            </span>
-                          </div>
-
-                          <p className="text-[10.5px] text-slate-600 font-semibold truncate mt-0.5">
-                            {prov.title || 'Senior Registered Nurse (RN)'}
-                          </p>
-
-                          {/* Distance & ETA Badge */}
-                          <div className="flex items-center gap-2 mt-1 flex-wrap text-[10px]">
-                            <span className="inline-flex items-center gap-1 font-extrabold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                              <MapPin className="w-3 h-3 text-emerald-700" />
-                              <span>{prov.distanceKm || '1.2'} km away</span>
-                            </span>
-                            <span className="inline-flex items-center gap-1 font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
-                              <Clock className="w-3 h-3 text-teal-700" />
-                              <span>ETA ~{prov.etaMinutes || '8'} mins</span>
-                            </span>
-                            <span className="text-[10px] text-slate-500 font-medium">
-                              {prov.experienceYears || 5}+ yrs exp
-                            </span>
-                          </div>
-
-                          {/* Matched Skills Tags */}
-                          {prov.matchedSkills && prov.matchedSkills.length > 0 && (
-                            <div className="flex items-center gap-1 mt-2 flex-wrap">
-                              <span className="text-[8.5px] font-bold text-slate-400 uppercase tracking-wider">
-                                Skills:
-                              </span>
-                              {prov.matchedSkills.slice(0, 3).map((skill: string, sIdx: number) => (
-                                <span
-                                  key={sIdx}
-                                  className="text-[9px] font-bold text-slate-700 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200"
-                                >
-                                  {skill.replace('Basic / Advanced ', '')}
-                                </span>
-                              ))}
-                              <span className="text-[8.5px] font-extrabold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                                100% Match
-                              </span>
-                            </div>
-                          )}
-
-                          {/* Action Button */}
-                          <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                            <span className="text-xs font-black text-slate-900 font-mono">
-                              ₹{prov.hourlyRate || 80}/hr
-                            </span>
-
-                            {isThisPending ? (
-                              <div className="flex items-center gap-1.5 text-xs font-black text-amber-700 bg-amber-100/80 px-3 py-1.5 rounded-xl border border-amber-300">
-                                <Timer className="w-3.5 h-3.5 animate-spin text-amber-700" />
-                                <span>Awaiting Response (00:{String(requestState.remainingSeconds).padStart(2, '0')})</span>
-                              </div>
-                            ) : isThisAccepted ? (
-                              <div className="flex items-center gap-1 text-xs font-black text-emerald-700 bg-emerald-100 px-3 py-1.5 rounded-xl border border-emerald-300">
-                                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                                <span>Accepted &amp; En Route</span>
-                              </div>
-                              ) : isThisFailed ? (
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-[10px] font-bold text-rose-700">Request Not Accepted</span>
-                                {!isRejected && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSendRequest(prov.id)}
-                                    className="px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white rounded-xl text-xs font-extrabold flex items-center gap-1 transition-all cursor-pointer shadow-2xs"
-                                  >
-                                    <RotateCcw className="w-3 h-3" />
-                                    <span>Retry 20s</span>
-                                  </button>
-                                )}
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={isPending || isSubmittingRequest}
-                                onClick={() => handleSendRequest(prov.id)}
-                                className="px-3.5 py-1.5 bg-[#084d3e] hover:bg-[#063f33] active:scale-[0.98] text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer shadow-2xs disabled:opacity-50"
-                              >
-                                <span>Select &amp; Send Request</span>
-                                <ArrowRight className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            {/* Bottom Fallback switch button */}
-            <div className="p-3 bg-white rounded-xl border border-slate-200 text-center space-y-1.5">
-              <p className="text-[10.5px] text-slate-500 font-medium">
-                Want fastest instant dispatch without waiting?
-              </p>
-              <button
-                type="button"
-                onClick={handleSwitchToAuto}
-                className="w-full py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-extrabold text-xs rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
-                <span>Auto-Assign Best Available Specialist</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={onSpecialistAssigned}
+              className="w-full bg-teal-800 hover:bg-teal-900 text-white min-h-[44px] px-4 rounded-xl font-bold text-xs transition-all flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <span>Open Live Tracking &amp; OTP</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
           </div>
-        )}
-
-        {/* ========================================================================= */}
-        {/* MODE 2: AUTO-ASSIGNMENT (STRICT PRIVACY + 20S DIFFERENTIATED DISPATCH)     */}
-        {/* ========================================================================= */}
-        {assignmentMode === 'AUTO' && (
-          <div className="space-y-3.5 animate-in fade-in duration-150">
-            {/* Accepted Banner (Only unlocked after provider actually accepts!) */}
-            {isAccepted ? (
-              <div className="bg-emerald-50 border-2 border-emerald-400 rounded-2xl p-4 shadow-sm space-y-3 animate-in zoom-in-95 duration-200">
-                <div className="flex items-center gap-3">
-                  <img
-                    src={confirmedAvatar}
-                    alt={confirmedName}
-                    className="w-12 h-12 rounded-2xl object-cover border border-emerald-300 shrink-0"
+        ) : isPending ? (
+          /* PENDING REQUEST LOCK: STRICTLY HIDE MODE-SWITCHER, BROWSE BUTTON & PROVIDER SELECTION CARDS */
+          <div
+            data-testid="awaiting-provider-confirmation-card"
+            className="bg-white rounded-2xl p-4 sm:p-5 border-2 border-amber-300 shadow-sm space-y-4"
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {requestState.selectedProviderSummary?.avatar ? (
+                  <MediaThumb
+                    src={requestState.selectedProviderSummary.avatar}
+                    alt={requestState.selectedProviderSummary.name || 'Care Specialist'}
+                    className="w-12 h-12 rounded-2xl border border-amber-200 shrink-0"
+                    imgClassName="object-top"
                   />
-                  <div className="min-w-0 flex-1">
-                    <span className="text-[9.5px] font-black uppercase text-emerald-700 tracking-wider block">
-                      Care Specialist Confirmed ✓
+                ) : (
+                  <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+                    <Timer className="w-6 h-6 text-amber-700 animate-spin" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-800 bg-amber-100 px-2 py-0.5 rounded-md">
+                      Awaiting Provider Confirmation
                     </span>
-                    <h4 className="text-sm font-black text-emerald-950 truncate">{confirmedName}</h4>
-                    <p className="text-[11px] text-emerald-800 font-semibold truncate">{confirmedTitle}</p>
+                    {requestState.attemptNumber && (
+                      <span className="text-[10px] font-mono-num font-bold text-slate-500">
+                        Attempt #{requestState.attemptNumber}
+                      </span>
+                    )}
                   </div>
+                  <h4 className="text-sm font-bold text-slate-900 truncate mt-1">
+                    {requestState.selectedProviderSummary?.name
+                      ? `Waiting for ${requestState.selectedProviderSummary.name}`
+                      : 'Confirming Verified Care Specialist'}
+                  </h4>
+                  <p className="text-[11px] text-slate-600 truncate">
+                    {requestState.selectedProviderSummary?.title ||
+                      requestState.message ||
+                      'Hold on while the specialist reviews and accepts your visit request.'}
+                  </p>
                 </div>
-                <button
-                  onClick={onSpecialistAssigned}
-                  className="w-full bg-[#084d3e] hover:bg-[#064034] text-white py-3 px-4 rounded-xl font-bold text-xs shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <span>Open Live Tracking &amp; OTP</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
               </div>
-            ) : isNoProviderAvailable ? (
-              /* Exhausted Dispatch Pool State */
-              <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 shadow-sm space-y-3 animate-in zoom-in-95 duration-200">
+
+              <div className="text-right bg-amber-50 border border-amber-200 rounded-2xl px-3 py-2 shrink-0">
+                <span className="text-[9px] font-bold uppercase text-amber-800 block">Time Left</span>
+                <span className="font-mono-num text-lg font-black text-amber-950">
+                  00:{String(Math.max(0, requestState.remainingSeconds)).padStart(2, '0')}
+                </span>
+              </div>
+            </div>
+
+            <div className="w-full bg-amber-100 rounded-full h-2 overflow-hidden">
+              <div
+                className="bg-amber-600 h-full transition-all duration-1000 ease-linear rounded-full"
+                style={{
+                  width: `${Math.min(100, Math.max(0, (Math.max(0, requestState.remainingSeconds) / 20) * 100))}%`,
+                }}
+              />
+            </div>
+
+            <p className="text-[11px] text-slate-500 text-center">
+              Provider selection is locked while this 20-second request is active. Cancel below if you want to stop waiting.
+            </p>
+          </div>
+        ) : isFailed || isNoProviderAvailable || assignmentMode === 'MANUAL' ? (
+          /* DECLINED / EXPIRED / NO_PROVIDER RECOVERY OR MANUAL SELECTION UI */
+          <div className="space-y-3">
+            {(isFailed || isNoProviderAvailable) && (
+              <div
+                data-testid="dispatch-unavailable-banner"
+                className="bg-rose-50 border border-rose-200 rounded-2xl p-4 space-y-3"
+              >
                 <div className="flex items-start gap-2.5">
-                  <div className="w-8 h-8 rounded-full bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
-                    <AlertCircle className="w-5 h-5 text-amber-700" />
-                  </div>
-                  <div>
-                    <h4 className="text-xs font-black text-amber-950">
-                      No Providers Currently Available
+                  <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <h4 className="text-xs sm:text-sm font-bold text-rose-950">
+                      {isRejected
+                        ? 'Provider Declined Request'
+                        : isExpired
+                        ? '20-Second Request Expired'
+                        : 'No Providers Currently Available'}
                     </h4>
-                    <p className="text-[10.5px] text-amber-900 mt-0.5 leading-relaxed font-medium">
-                      All nearby verified specialists are busy or did not respond in time. Retry dispatch to ping clinicians again.
+                    <p className="text-xs text-rose-800 mt-0.5 leading-relaxed">
+                      {requestState.message ||
+                        (isRejected
+                          ? 'The requested specialist was unable to accept this visit. Try Auto-Assign or select another available specialist below.'
+                          : 'No response was received within 20 seconds. Retry with Auto-Assign or select another specialist below.')}
                     </p>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={isRetryingDispatch}
-                    onClick={handleRetryDispatch}
-                    className="py-2.5 px-3 bg-[#084d3e] hover:bg-[#063f33] disabled:opacity-60 text-white rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
+                    onClick={isNoProviderAvailable ? handleRetryDispatch : handleSwitchToAuto}
+                    className="px-4 min-h-[40px] bg-teal-800 hover:bg-teal-900 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-2xs"
                   >
                     {isRetryingDispatch ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
-                      <RotateCcw className="w-3.5 h-3.5" />
+                      <Zap className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
                     )}
-                    <span>Retry Dispatch</span>
+                    <span>Auto-Assign Best Available Medic</span>
                   </button>
+
                   <button
                     type="button"
                     onClick={() => {
                       setAssignmentMode('MANUAL');
+                      setRequestState({ status: 'NONE', remainingSeconds: 0 });
+                      setSelectedProviderId(null);
                       loadEligibleProviders();
                     }}
-                    className="py-2.5 px-3 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                    className="px-3.5 min-h-[40px] bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Users className="w-3.5 h-3.5 text-emerald-700" />
-                    <span>Browse Free List</span>
+                    <RotateCcw className="w-3.5 h-3.5 text-teal-700" />
+                    <span>Refresh Available List</span>
                   </button>
                 </div>
               </div>
-            ) : (
-              /* Privacy-Safe Radar & 20s Dispatch Countdown Card */
-              <div className="bg-white rounded-xl p-4 border border-slate-200/80 shadow-2xs flex flex-col items-center text-center space-y-2.5">
-                <div className="w-full flex items-center justify-between text-left bg-emerald-50/80 border border-emerald-200/80 rounded-xl px-3 py-2">
-                  <div className="flex items-center gap-2">
-                    <Timer className="w-4 h-4 text-emerald-700 animate-spin" />
-                    <div>
-                      <h4 className="text-xs font-black text-slate-900">
-                        Finding &amp; confirming your care provider...
-                      </h4>
-                      <p className="text-[10px] text-slate-600 font-medium">
-                        {requestState.passNumber === 2
-                          ? 'Second-pass check on nearby specialists (Attempt #2)'
-                          : requestState.attemptNumber
-                          ? `Dispatch attempt #${requestState.attemptNumber} • Awaiting clinician acceptance`
-                          : 'Matching nearest 100% skill-verified specialist'}
-                      </p>
-                    </div>
-                  </div>
-                  {requestState.remainingSeconds > 0 && (
-                    <span className="font-mono text-xs font-black text-emerald-900 bg-white px-2 py-1 rounded-lg border border-emerald-200 shrink-0">
-                      00:{String(requestState.remainingSeconds).padStart(2, '0')}
-                    </span>
-                  )}
+            )}
+
+            {!isFailed && !isNoProviderAvailable && (
+              <div className="flex items-center justify-between gap-2 bg-white p-3.5 rounded-2xl border border-slate-200/80">
+                <div className="min-w-0">
+                  <h3 className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                    <Users className="w-4 h-4 text-teal-700 shrink-0" />
+                    <span className="truncate">Choose Care Specialist</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-500">100% skill match • Live availability</p>
                 </div>
 
-                {requestState.remainingSeconds > 0 && (
-                  <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                    <div
-                      className="bg-emerald-600 h-full transition-all duration-1000 ease-linear rounded-full"
-                      style={{ width: `${Math.min(100, Math.max(0, (requestState.remainingSeconds / 20) * 100))}%` }}
-                    />
-                  </div>
-                )}
-
-                <RadarScanner autoProgress={false} />
-
-                <p className="text-[9.5px] text-slate-500 font-medium px-2">
-                  Specialist profile, masked PSTN calling &amp; live map unlock automatically as soon as your clinician accepts.
-                </p>
-
-                {/* Option to switch to manual choice */}
                 <button
                   type="button"
-                  onClick={() => setAssignmentMode('MANUAL')}
-                  className="mt-1 text-[10.5px] text-emerald-800 hover:text-emerald-950 font-bold underline flex items-center gap-1 cursor-pointer"
+                  onClick={handleSwitchToAuto}
+                  className="px-3 min-h-[38px] bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200 rounded-xl text-xs font-bold flex items-center gap-1 transition-all duration-200 ease-out active:scale-[0.97] shrink-0 cursor-pointer"
                 >
-                  <Users className="w-3 h-3 text-emerald-700" />
-                  <span>Prefer to pick your own specialist? Browse Available List</span>
+                  <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500" />
+                  <span>Auto-Assign Best Available Medic</span>
                 </button>
               </div>
             )}
 
-            {/* 4 Matching Criteria Grid (2x2) */}
-            <div className="grid grid-cols-2 gap-2">
-              {MATCHING_CRITERIA.map((crit) => {
-                return (
-                  <div
-                    key={crit.id}
-                    className="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-start gap-2 text-left"
-                  >
-                    <div className="w-6 h-6 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-100 flex items-center justify-center shrink-0 mt-0.5">
-                      {crit.id === 'skills' && <UserCheck className="w-3.5 h-3.5" />}
-                      {crit.id === 'service' && <ShieldCheck className="w-3.5 h-3.5" />}
-                      {crit.id === 'distance' && <MapPin className="w-3.5 h-3.5" />}
-                      {crit.id === 'availability' && <Clock className="w-3.5 h-3.5" />}
-                    </div>
-                    <div>
-                      <h5 className="text-[10px] font-bold text-slate-900 leading-tight">
-                        {crit.title}
-                      </h5>
-                      <p className="text-[8.5px] text-slate-500 font-medium leading-tight mt-0.5">
-                        {crit.desc}
-                      </p>
-                    </div>
+            {/* Freshly Fetched Eligible Provider Selection Grid (declined providers excluded by backend) */}
+            <div>
+              {isLoadingProviders ? (
+                <div className="p-8 text-center bg-white rounded-2xl border border-slate-200">
+                  <RadarScanner autoProgress={false} />
+                  <p className="text-xs font-semibold text-slate-600 mt-2">Checking live availability...</p>
+                </div>
+              ) : providersError ? (
+                <div className="p-6 text-center bg-rose-50 rounded-2xl border border-rose-200 space-y-2.5">
+                  <div className="flex items-center justify-center gap-1.5 text-rose-800">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <p className="text-xs font-bold">Database Connection Error / Service Unavailable</p>
                   </div>
-                );
-              })}
+                  <button
+                    type="button"
+                    onClick={loadEligibleProviders}
+                    className="px-4 min-h-[40px] bg-rose-700 hover:bg-rose-800 text-white rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Retry</span>
+                  </button>
+                </div>
+              ) : eligibleProviders.length === 0 ? (
+                <div className="p-6 text-center bg-white rounded-2xl border border-slate-200 space-y-3">
+                  <p className="text-xs font-bold text-slate-700">No specialists currently available nearby</p>
+                  <button
+                    type="button"
+                    onClick={handleSwitchToAuto}
+                    className="px-4 min-h-[42px] bg-teal-800 text-white rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    Auto-Assign Best Available Medic
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
+                  {eligibleProviders.map((prov, index) => {
+                    const isThisSelected = selectedProviderId === prov.id;
+                    const isThisFailed = isThisSelected && isFailed;
+                    const hasRating = typeof prov.rating === 'number' && prov.rating > 0 && (prov.reviewCount || 0) > 0;
+
+                    return (
+                      <div
+                        key={prov.id}
+                        className={`rounded-2xl border overflow-hidden transition-all text-left bg-white flex flex-col justify-between ${
+                          isThisFailed
+                            ? 'border-rose-400 bg-rose-50/20'
+                            : 'border-slate-200/80 hover:border-teal-500 shadow-2xs'
+                        }`}
+                      >
+                        <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100">
+                          <MediaThumb
+                            src={prov.avatar || CARE_IMAGE_ASSETS.vitalsCheckup}
+                            alt={prov.name}
+                            aspectClass="aspect-[4/3]"
+                            imgClassName="object-top"
+                            className="w-full h-full"
+                          />
+                          <span className="font-mono-num absolute top-2 left-2 px-1.5 py-0.5 rounded-md bg-slate-900/75 text-white text-[10px] font-bold">
+                            #{index + 1}
+                          </span>
+                          {hasRating && (
+                            <span className="font-mono-num absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-white/95 text-amber-600 text-[10px] font-bold flex items-center gap-0.5 shadow-2xs">
+                              <Star className="w-2.5 h-2.5 fill-amber-400 text-amber-400" />
+                              <span>{prov.rating}</span>
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="p-2.5 flex-1 flex flex-col justify-between gap-2">
+                          <div>
+                            <h4 className="text-xs font-bold text-slate-900 truncate">{prov.name}</h4>
+                            <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                              {prov.etaMinutes != null
+                                ? `ETA ~${prov.etaMinutes}m`
+                                : prov.distanceKm != null
+                                ? `${prov.distanceKm} km away`
+                                : (prov.title || 'Care Specialist')}
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={isSubmittingRequest}
+                            onClick={() => handleSendRequest(prov.id)}
+                            className="w-full min-h-[38px] bg-teal-800 hover:bg-teal-900 active:scale-[0.97] text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all duration-200 ease-out cursor-pointer disabled:opacity-50"
+                          >
+                            <span>Select</span>
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          /* INITIAL AUTO-ASSIGN RADAR WHILE FIRST DISPATCH OFFER RESOLVES */
+          <div className="space-y-3.5">
+            <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs flex flex-col items-center text-center space-y-3">
+              <div className="w-full flex items-center justify-between text-left bg-teal-50/70 border border-teal-200/70 rounded-xl px-3 py-2.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Timer className="w-4 h-4 text-teal-700 animate-spin shrink-0" />
+                  <div className="min-w-0">
+                    <h4 className="text-xs font-bold text-slate-900 truncate">
+                      Confirming care provider...
+                    </h4>
+                    <p className="text-[11px] text-slate-600 truncate">
+                      Matching nearest verified specialist
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <RadarScanner autoProgress={false} />
+
+              <p className="text-[11px] text-slate-500 px-2">
+                Clinician profile &amp; live map unlock automatically once accepted.
+              </p>
             </div>
 
-            {/* Notification Alert Banner */}
-            <div className="bg-emerald-50/70 border border-emerald-200/80 rounded-xl p-2.5 flex items-center gap-2.5 shadow-2xs">
-              <div className="w-6 h-6 rounded-full bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0">
-                <Bell className="w-3.5 h-3.5 text-emerald-700" />
-              </div>
-              <p className="text-[10px] text-emerald-950 font-medium">
-                You will be notified immediately once your care specialist confirms.
+            <div className="grid grid-cols-2 gap-2.5">
+              {DISPATCH_CRITERIA_LABELS.map((crit) => (
+                <div
+                  key={crit.id}
+                  className="bg-white rounded-2xl p-3 border border-slate-200/80 shadow-2xs flex items-start gap-2 text-left"
+                >
+                  <div className="w-7 h-7 rounded-lg bg-teal-50 text-teal-700 flex items-center justify-center shrink-0">
+                    {crit.id === 'skills' && <UserCheck className="w-3.5 h-3.5" />}
+                    {crit.id === 'service' && <ShieldCheck className="w-3.5 h-3.5" />}
+                    {crit.id === 'distance' && <MapPin className="w-3.5 h-3.5" />}
+                    {crit.id === 'availability' && <Clock className="w-3.5 h-3.5" />}
+                  </div>
+                  <div className="min-w-0">
+                    <h5 className="text-xs font-bold text-slate-900 leading-tight truncate">{crit.title}</h5>
+                    <p className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">{crit.desc}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="bg-white border border-slate-200/80 rounded-2xl p-3 flex items-center gap-2.5">
+              <Bell className="w-4 h-4 text-teal-700 shrink-0" />
+              <p className="text-xs text-slate-700 font-medium">
+                You will be notified immediately once your specialist confirms.
               </p>
             </div>
           </div>
         )}
 
-        {/* Cancel Visit Option */}
-        <div className="pt-1">
-          <button
-            type="button"
-            disabled={isCancelling}
-            onClick={handleCancelFromAssignment}
-            className="w-full py-2.5 px-4 rounded-xl bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 border border-rose-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-          >
-            {isCancelling ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Cancelling Visit...</span>
-              </>
-            ) : (
-              <>
-                <XCircle className="w-3.5 h-3.5" />
-                <span>Cancel Visit</span>
-              </>
-            )}
-          </button>
-        </div>
-
+        {/* Cancel Visit Button */}
+        <button
+          type="button"
+          disabled={isCancelling}
+          onClick={() => setIsCancelModalOpen(true)}
+          className="w-full min-h-[44px] px-4 rounded-2xl bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 border border-rose-200 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+        >
+          {isCancelling ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Cancelling Visit...</span>
+            </>
+          ) : (
+            <>
+              <XCircle className="w-4 h-4" />
+              <span>Cancel Visit</span>
+            </>
+          )}
+        </button>
       </div>
+
+      {/* Cancel Visit Confirmation Modal */}
+      {isCancelModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 text-left">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center">
+                  <XCircle className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Cancel Visit</h3>
+                  <p className="font-mono-num text-[11px] text-slate-500">#{currentBookingId}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isCancelling}
+                onClick={() => setIsCancelModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700 p-1.5 cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="py-4 space-y-3">
+              <div className="space-y-1.5">
+                {[
+                  'Feeling better / No longer needed',
+                  'Taking too long to confirm specialist',
+                  'Need to reschedule for another time',
+                  'Booked by mistake / Wrong address'
+                ].map((r) => (
+                  <label
+                    key={r}
+                    className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs cursor-pointer transition-all ${
+                      cancelReason === r
+                        ? 'border-teal-600 bg-teal-50/60 font-bold text-teal-900'
+                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="assignCancelReason"
+                      value={r}
+                      checked={cancelReason === r}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      className="accent-teal-700 w-3.5 h-3.5"
+                    />
+                    <span>{r}</span>
+                  </label>
+                ))}
+              </div>
+              <input
+                type="text"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="Optional custom reason..."
+                className="w-full rounded-xl border border-slate-200 px-3 min-h-[42px] text-xs text-slate-900 placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600"
+              />
+            </div>
+
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                disabled={isCancelling}
+                onClick={() => setIsCancelModalOpen(false)}
+                className="flex-1 min-h-[44px] rounded-xl border border-slate-300 text-slate-700 font-bold text-xs hover:bg-slate-50 cursor-pointer"
+              >
+                Keep Visit
+              </button>
+              <button
+                type="button"
+                disabled={isCancelling}
+                onClick={handleCancelFromAssignment}
+                className="flex-1 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {isCancelling ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Cancelling...</span>
+                  </>
+                ) : (
+                  <span>Confirm Cancel</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

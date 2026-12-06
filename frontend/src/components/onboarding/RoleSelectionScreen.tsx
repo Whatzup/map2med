@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronLeft, ChevronRight, HeartPulse, Stethoscope } from 'lucide-react';
+import { ArrowRight, ChevronLeft, HeartPulse, Stethoscope } from 'lucide-react';
 import { UserRole } from '../../types/carex';
 
 interface RoleSelectionScreenProps {
@@ -7,120 +7,102 @@ interface RoleSelectionScreenProps {
   onRoleSelected: (role: UserRole) => void;
 }
 
-export const RoleSelectionScreen: React.FC<RoleSelectionScreenProps> = ({ 
-  onBackToAuth, 
-  onRoleSelected 
+export const RoleSelectionScreen: React.FC<RoleSelectionScreenProps> = ({
+  onBackToAuth,
+  onRoleSelected,
 }) => {
-  interface RoleOption {
+  const roleOptions: {
     id: UserRole;
     title: string;
     subtext: string;
     icon: React.ElementType;
-    badgeBg: string;
-    badgeBorder: string;
-    badgeText: string;
-    tagLabel: string;
-  }
-
-  // Strictly ONLY 2 Roles: Patient & Nurse
-  const roleOptions: RoleOption[] = [
+    badge: string;
+  }[] = [
     {
       id: 'patient',
       title: 'I am a Patient',
-      subtext: 'Book nurse & paramedic services at doorstep in 15-30 mins',
+      subtext: 'Book verified nurse & paramedic home visits in 15–30 minutes',
       icon: HeartPulse,
-      badgeBg: 'bg-teal-500/20',
-      badgeBorder: 'border-teal-400/40',
-      badgeText: 'text-teal-300',
-      tagLabel: 'Doorstep Care'
+      badge: 'Doorstep Care',
     },
     {
-      id: 'provider', // Nurse / Clinical Practitioner
+      id: 'provider',
       title: 'I am a Nurse',
-      subtext: 'Provide nursing, vitals & clinical home visits',
+      subtext: 'Accept home care requests, vitals checks & clinical procedures',
       icon: Stethoscope,
-      badgeBg: 'bg-emerald-500/20',
-      badgeBorder: 'border-emerald-400/40',
-      badgeText: 'text-emerald-300',
-      tagLabel: 'Clinical Specialist'
-    }
+      badge: 'Care Specialist',
+    },
   ];
 
   return (
-    <div className="min-h-screen w-full bg-gradient-to-b from-[#073b34] via-[#052e28] to-[#041f1b] text-white flex flex-col justify-between p-5 sm:p-7 relative overflow-y-auto scrollbar-thin select-none animate-in fade-in duration-200">
-      {/* Background ambient lighting */}
-      <div className="absolute top-10 left-10 w-72 h-72 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute bottom-10 right-0 w-80 h-80 bg-teal-400/10 rounded-full blur-3xl pointer-events-none" />
-
-      <div className="max-w-md w-full mx-auto flex-1 flex flex-col justify-between relative z-10 py-4">
-        {/* Top Clean Header with Back Button (NO step counter) */}
+    <div className="min-h-[100dvh] sm:min-h-[620px] w-full bg-white text-slate-900 flex flex-col justify-between p-6 sm:p-8 select-none animate-in fade-in duration-200">
+      <div className="w-full max-w-md mx-auto flex-1 flex flex-col justify-between gap-6">
         <div>
+          {/* Top Bar */}
           <div className="flex items-center justify-between mb-6">
             <button
+              type="button"
               onClick={onBackToAuth}
-              className="p-2.5 rounded-2xl bg-white/10 hover:bg-white/20 border border-teal-300/20 text-white transition-all cursor-pointer active:scale-95"
+              className="min-w-[42px] min-h-[42px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center transition-all cursor-pointer active:scale-[0.97]"
               title="Back to login"
             >
-              <ChevronLeft className="w-5 h-5 text-white" />
+              <ChevronLeft className="w-5 h-5" />
             </button>
+            <img
+              src="/map2medic_logo.jpeg"
+              alt="Map2Medic"
+              className="h-9 w-9 object-cover rounded-xl border border-slate-200"
+            />
           </div>
 
-          <div className="text-center space-y-1.5 mb-8">
-            <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight font-heading">
+          <div className="space-y-1.5 mb-6">
+            <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight font-heading">
               Select Your Role
             </h1>
-            <p className="text-xs sm:text-sm font-medium text-teal-200/80">
-              Choose how you want to continue with Map2Medic
+            <p className="text-sm font-medium text-slate-500">
+              Choose how you want to sign up on Map2Medic
             </p>
           </div>
 
-          {/* Role Cards List (STRICTLY PATIENT & NURSE ONLY) */}
-          <div className="space-y-4">
+          {/* Clean Icon-Driven Role Cards */}
+          <div className="space-y-3">
             {roleOptions.map((roleOpt) => {
               const Icon = roleOpt.icon;
-
               return (
                 <button
                   key={roleOpt.id}
                   type="button"
                   onClick={() => onRoleSelected(roleOpt.id)}
-                  className="w-full text-left p-4 sm:p-5 rounded-2xl bg-white/10 hover:bg-white/15 border border-teal-400/25 backdrop-blur-md transition-all cursor-pointer flex items-center justify-between group active:scale-[0.98] shadow-lg hover:shadow-emerald-500/10 relative overflow-hidden"
+                  className="w-full text-left p-4 rounded-2xl bg-slate-50/70 hover:bg-emerald-50/50 border border-slate-200 hover:border-teal-600 transition-all cursor-pointer flex items-center gap-4 group active:scale-[0.98]"
                 >
-                  <div className="flex items-center gap-3.5 min-w-0 pr-2">
-                    {/* Role Icon Badge */}
-                    <div className={`w-12 h-12 rounded-2xl ${roleOpt.badgeBg} border ${roleOpt.badgeBorder} ${roleOpt.badgeText} flex items-center justify-center shrink-0 shadow-xs transition-transform group-hover:scale-105`}>
-                      <Icon className="w-6 h-6" />
-                    </div>
-
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <h2 className="text-base font-black text-white tracking-tight">
-                          {roleOpt.title}
-                        </h2>
-                        <span className="text-[9px] font-extrabold px-2 py-0.5 rounded-full bg-white/10 text-teal-200 border border-teal-300/20">
-                          {roleOpt.tagLabel}
-                        </span>
-                      </div>
-                      <p className="text-xs text-teal-200/80 font-medium mt-0.5 line-clamp-2 leading-snug">
-                        {roleOpt.subtext}
-                      </p>
-                    </div>
+                  <div className="w-12 h-12 rounded-2xl bg-teal-50 border border-teal-200 text-teal-800 flex items-center justify-center shrink-0 group-hover:bg-[#084d3e] group-hover:text-white transition-colors">
+                    <Icon className="w-6 h-6" />
                   </div>
 
-                  {/* Right Arrow */}
-                  <div className="w-8 h-8 rounded-xl bg-white/10 group-hover:bg-emerald-500 group-hover:text-slate-950 text-teal-200 flex items-center justify-center shrink-0 transition-all">
-                    <ChevronRight className="w-4 h-4 stroke-[2.5]" />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-base font-extrabold text-slate-900">
+                        {roleOpt.title}
+                      </h2>
+                      <span className="text-[10px] font-bold text-teal-800 bg-teal-100/80 px-2 py-0.5 rounded-md">
+                        {roleOpt.badge}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 font-medium mt-0.5 leading-snug">
+                      {roleOpt.subtext}
+                    </p>
                   </div>
+
+                  <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-[#084d3e] shrink-0 transition-colors" />
                 </button>
               );
             })}
           </div>
         </div>
 
-        {/* Footer Note */}
-        <div className="pt-6 text-center">
-          <p className="text-[11px] text-teal-200/60 font-medium">
-            Selecting a role opens the dedicated registration form for that account type.
+        <div className="pt-4 text-center border-t border-slate-100">
+          <p className="text-xs text-slate-400 font-medium">
+            You will be redirected to the dedicated sign-up form for your chosen role.
           </p>
         </div>
       </div>

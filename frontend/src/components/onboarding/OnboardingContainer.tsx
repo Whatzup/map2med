@@ -12,7 +12,15 @@ interface OnboardingContainerProps {
 
 export const OnboardingContainer: React.FC<OnboardingContainerProps> = ({ onComplete }) => {
   const { setActiveRole, setIsLoggedIn, setActiveTab, setFlowCurrentScreen } = useCareX();
-  const [currentStep, setCurrentStep] = useState<'splash' | 'auth' | 'role' | 'signup-form'>('splash');
+  const [currentStep, setCurrentStep] = useState<'splash' | 'auth' | 'role' | 'signup-form'>(() => {
+    try {
+      if (sessionStorage.getItem('carex_skip_splash') === '1') {
+        sessionStorage.removeItem('carex_skip_splash');
+        return 'auth';
+      }
+    } catch {}
+    return 'splash';
+  });
   const [selectedRoleForSignUp, setSelectedRoleForSignUp] = useState<UserRole>('patient');
 
   // Step 1 -> Step 2: Splash to Auth
@@ -20,12 +28,18 @@ export const OnboardingContainer: React.FC<OnboardingContainerProps> = ({ onComp
     setCurrentStep('auth');
   };
 
-  // Login Success (Returning User): Route silently to Services (Home)
+  // Login Success (Returning User): Route according to active role
   const handleLoginSuccess = () => {
     setIsLoggedIn(true);
-    setActiveTab('home');
-    setFlowCurrentScreen(1);
-    onComplete(false);
+    const storedRole = localStorage.getItem('carex_active_role');
+    const resolvedRole: UserRole = storedRole === 'provider' ? 'provider' : 'patient';
+    if (resolvedRole === 'provider') {
+      setActiveTab('provider-visits');
+    } else {
+      setActiveTab('home');
+      setFlowCurrentScreen(1);
+    }
+    onComplete(false, resolvedRole);
   };
 
   // Auth to Role Selection (Clicking "Sign Up")

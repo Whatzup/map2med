@@ -1,132 +1,230 @@
+import asyncio
+import json
+import logging
 import os
-from typing import List, Optional
-from fastapi import FastAPI, Depends, HTTPException, status
+import sys
+from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+import pymysql
+from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import Session
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as SATimeoutError
 
-import models
-import schemas
-import crud
-from database import engine, get_db
+BACKEND_DIR = Path(__file__).resolve().parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
 
-# Create database tables if they do not exist
-models.Base.metadata.create_all(bind=engine)
+from src.config import ALLOWED_ORIGINS, PROJECT_ROOT
+from src.database import mysql_pool
+from src.routes import admin, auth, bookings, catalog, dispatch, teleconsult, workspace
+from src.services.admin_schema import ensure_admin_schema
+from src.services.dispatch_service import process_expired_dispatches
+from src.services.realtime import (
+    ConnectionManager,
+    _lookup_ws_identity,
+    realtime_manager,
+)
+
+logger = logging.getLogger("map2medic.api")
+
+DB_UNAVAILABLE_HEADERS = {
+    "Cache-Control": "no-store, no-cache, must-revalidate, private",
+    "Retry-After": "5",
+}
+
+
+async def _dispatch_expiration_worker() -> None:
+    while True:
+        try:
+            await process_expired_dispatches()
+        except Exception:
+            pass
+        await asyncio.sleep(3)
+
+
+async def _ws_heartbeat_worker() -> None:
+    while True:
+        await asyncio.sleep(20)
+        with suppress(Exception):
+            await realtime_manager.sweep_and_ping_once(timeout_seconds=55.0)
+
+
+async def _warm_up_mysql_pool() -> None:
+    with suppress(Exception):
+        await asyncio.to_thread(mysql_pool.warm_up, 2)
+    with suppress(Exception):
+        await asyncio.to_thread(ensure_admin_schema)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    realtime_manager.set_event_loop(asyncio.get_running_loop())
+    warm_task = asyncio.create_task(_warm_up_mysql_pool())
+    task = asyncio.create_task(_dispatch_expiration_worker())
+    hb_task = asyncio.create_task(_ws_heartbeat_worker())
+    try:
+        yield
+    finally:
+        for bg_task in (warm_task, task, hb_task):
+            bg_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await bg_task
+
 
 app = FastAPI(
     title="Map2Medic API",
-    description="Backend API for Map2Medic Patient Booking & Home Healthcare Delivery",
-    version="1.0.0"
+    description="Python FastAPI Backend for Map2Medic Patient Booking, Dispatch & Healthcare Delivery",
+    version="2.0.0",
+    lifespan=lifespan,
 )
 
-# Configure CORS
-allowed_origins_str = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000,http://localhost:5173,*")
-allowed_origins = [origin.strip() for origin in allowed_origins_str.split(",")]
+
+@app.exception_handler(pymysql.MySQLError)
+@app.exception_handler(OperationalError)
+@app.exception_handler(InterfaceError)
+@app.exception_handler(DisconnectionError)
+@app.exception_handler(SATimeoutError)
+async def database_unavailable_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception(
+        "Database unavailable during %s %s (%s)",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+    )
+    return JSONResponse(
+        status_code=503,
+        headers=DB_UNAVAILABLE_HEADERS,
+        content={
+            "success": False,
+            "error": "Database Connection Error / Service Unavailable",
+            "detail": "Database service temporarily unavailable",
+        },
+    )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins if "*" not in allowed_origins else ["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-
-@app.on_event("startup")
-def startup_event():
-    """Seed default database records on server launch."""
-    db = next(get_db())
-    try:
-        crud.seed_initial_data(db)
-    finally:
-        db.close()
+app.include_router(workspace.router)
+app.include_router(auth.router)
+app.include_router(admin.router)
+app.include_router(catalog.router)
+app.include_router(bookings.router)
+app.include_router(dispatch.router)
+app.include_router(teleconsult.router)
 
 
-@app.get("/api/v1/health")
-def health_check():
-    return {
-        "status": "online",
-        "service": "Map2Medic FastAPI Backend",
-        "version": "1.0.0"
+@app.websocket("/api/ws/events")
+@app.websocket("/ws/events")
+@app.websocket("/ws/bookings")
+async def realtime_events_ws(
+    websocket: WebSocket,
+    role: str = Query(default="patient"),
+    userId: Optional[str] = Query(default=None),
+    providerId: Optional[str] = Query(default=None),
+    bookingIds: Optional[str] = Query(default=None),
+):
+    realtime_manager.set_event_loop(asyncio.get_running_loop())
+    parsed_booking_ids = {
+        part.strip()
+        for part in (bookingIds or "").split(",")
+        if part and part.strip()
     }
-
-
-@app.get("/api/v1/categories", response_model=List[schemas.CategorySchema])
-def list_categories(db: Session = Depends(get_db)):
-    return crud.get_categories(db)
-
-
-@app.get("/api/v1/services", response_model=List[schemas.ServiceSchema])
-def list_services(category_id: Optional[str] = None, db: Session = Depends(get_db)):
-    return crud.get_services(db, category_id=category_id)
-
-
-@app.get("/api/v1/services/{service_id}", response_model=schemas.ServiceSchema)
-def get_service(service_id: str, db: Session = Depends(get_db)):
-    service = crud.get_service_by_id(db, service_id)
-    if not service:
-        raise HTTPException(status_code=404, detail="Service not found")
-    return service
-
-
-@app.get("/api/v1/specialists", response_model=List[schemas.SpecialistSchema])
-def list_specialists(db: Session = Depends(get_db)):
-    return crud.get_specialists(db)
-
-
-@app.get("/api/v1/specialists/{specialist_id}", response_model=schemas.SpecialistSchema)
-def get_specialist(specialist_id: str, db: Session = Depends(get_db)):
-    specialist = crud.get_specialist_by_id(db, specialist_id)
-    if not specialist:
-        raise HTTPException(status_code=404, detail="Specialist not found")
-    return specialist
-
-
-@app.post("/api/v1/bookings", response_model=schemas.BookingResponse, status_code=status.HTTP_201_CREATED)
-def create_booking(booking_in: schemas.BookingCreate, db: Session = Depends(get_db)):
-    if not booking_in.items:
-        raise HTTPException(status_code=400, detail="Booking items list cannot be empty")
-    return crud.create_booking(db, booking_in)
-
-
-@app.get("/api/v1/bookings", response_model=List[schemas.BookingResponse])
-def list_bookings(limit: int = 20, db: Session = Depends(get_db)):
-    return crud.get_bookings(db, limit=limit)
-
-
-@app.get("/api/v1/bookings/{booking_id}", response_model=schemas.BookingResponse)
-def get_booking(booking_id: str, db: Session = Depends(get_db)):
-    booking = crud.get_booking_by_id(db, booking_id)
-    if not booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
-    return booking
-
-
-@app.put("/api/v1/bookings/{booking_id}/status", response_model=schemas.BookingResponse)
-def update_booking_status(booking_id: str, payload: schemas.BookingUpdateStatus, db: Session = Depends(get_db)):
-    updated_booking = crud.update_booking_status(db, booking_id, payload.status, payload.notes)
-    if not updated_booking:
-        raise HTTPException(status_code=404, detail="Booking not found")
-    return updated_booking
-
-
-@app.get("/api/v1/tracking/{booking_id}", response_model=schemas.TrackingUpdateSchema)
-def get_live_tracking(booking_id: str, db: Session = Depends(get_db)):
-    tracking = crud.get_latest_tracking(db, booking_id)
-    if not tracking:
-        booking = crud.get_booking_by_id(db, booking_id)
-        if not booking:
-            raise HTTPException(status_code=404, detail="Booking tracking not found")
-        return schemas.TrackingUpdateSchema(
-            status=booking.status,
-            eta_minutes=18,
-            latitude=28.4595,
-            longitude=77.0266,
-            speed_kmh=28.0,
-            notes="Active tracking"
+    auth_check = await asyncio.to_thread(
+        _lookup_ws_identity,
+        role,
+        userId,
+        providerId,
+        parsed_booking_ids,
+    )
+    if not auth_check.get("ok"):
+        await websocket.close(
+            code=int(auth_check.get("code") or 1008),
+            reason=str(auth_check.get("reason") or "Unauthorized"),
         )
-    return tracking
+        return
+
+    sub = await realtime_manager.connect(
+        websocket,
+        role=auth_check["role"],
+        user_id=auth_check.get("user_id"),
+        resolved_patient_ids=auth_check.get("resolved_patient_ids"),
+        provider_id=auth_check.get("provider_id"),
+        booking_ids=parsed_booking_ids,
+    )
+    try:
+        await websocket.send_json(
+            {
+                "type": "connected",
+                "role": sub.role,
+                "userId": sub.user_id,
+                "providerId": sub.provider_id,
+                "bookingIds": sorted(sub.booking_ids),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        while True:
+            raw_msg = await websocket.receive_text()
+            realtime_manager.mark_pong(websocket)
+            if raw_msg == "ping":
+                await websocket.send_text("pong")
+                continue
+            if raw_msg == "pong":
+                continue
+            try:
+                data = json.loads(raw_msg)
+            except Exception:
+                continue
+            if isinstance(data, dict):
+                msg_type = str(data.get("type") or "").strip().lower()
+                if msg_type == "ping":
+                    await websocket.send_json(
+                        {"type": "pong", "ts": datetime.now(timezone.utc).isoformat()}
+                    )
+                else:
+                    realtime_manager.update_subscription(websocket, data)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        realtime_manager.disconnect(websocket)
+
+UPLOADS_DIR = PROJECT_ROOT / "backend" / "uploads"
+UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=str(UPLOADS_DIR)), name="uploads")
+
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+if FRONTEND_DIST.exists():
+    assets_dir = FRONTEND_DIST / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str):
+        if full_path.startswith("api/") or full_path.startswith("uploads/"):
+            return {"detail": "Not Found"}
+        clean_path = full_path.strip("/")
+        if clean_path == "admin" or clean_path.startswith("admin/") or clean_path == "admin.html":
+            admin_entry = FRONTEND_DIST / "admin.html"
+            if admin_entry.is_file():
+                return FileResponse(str(admin_entry))
+        candidate = (FRONTEND_DIST / full_path).resolve()
+        if str(candidate).startswith(str(FRONTEND_DIST.resolve()) + os.sep) and candidate.is_file():
+            return FileResponse(str(candidate))
+        return FileResponse(str(FRONTEND_DIST / "index.html"))
 
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+
+    port = int(os.getenv("PORT", os.getenv("PYTHON_BACKEND_PORT", "8001")))
+    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=False)

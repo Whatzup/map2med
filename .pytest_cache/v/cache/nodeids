@@ -1,0 +1,19 @@
+[
+  "backend/tests/test_db_exception_handler.py::GlobalDbExceptionHandlerTests::test_pymysql_errors_return_503_without_leaks",
+  "backend/tests/test_db_exception_handler.py::GlobalDbExceptionHandlerTests::test_sqlalchemy_errors_return_503_without_leaks",
+  "backend/tests/test_dual_completion.py::DualPartyCompletionTests::test_idempotent_when_already_completed_and_rejects_cancelled_or_missing",
+  "backend/tests/test_dual_completion.py::DualPartyCompletionTests::test_patient_then_provider_completion_lifecycle",
+  "backend/tests/test_dual_completion.py::DualPartyCompletionTests::test_provider_then_patient_completion_lifecycle",
+  "backend/tests/test_dual_completion.py::DualPartyCompletionTests::test_safe_iso_appends_utc_z_for_naive_datetimes",
+  "backend/tests/test_dual_completion.py::DualPartyCompletionTests::test_status_patch_rejects_premature_completed_without_admin_override",
+  "backend/tests/test_patient_records.py::PatientRecordsTests::test_create_and_fetch_prescription_by_user_uid",
+  "backend/tests/test_patient_records.py::PatientRecordsTests::test_create_prescription_requires_medication_name",
+  "backend/tests/test_patient_records.py::PatientRecordsTests::test_get_vitals_by_patient_and_query_param_serializes_decimal_and_utc",
+  "backend/tests/test_realtime_ws.py::RealtimeWebSocketTests::test_connection_manager_timeout_sweep_evicts_stale_socket",
+  "backend/tests/test_realtime_ws.py::RealtimeWebSocketTests::test_dynamic_subscribe_and_booking_lifecycle_events",
+  "backend/tests/test_realtime_ws.py::RealtimeWebSocketTests::test_lookup_ws_identity_against_mock_db",
+  "backend/tests/test_realtime_ws.py::RealtimeWebSocketTests::test_scoped_dispatch_delivery_and_pre_acceptance_redaction",
+  "backend/tests/test_realtime_ws.py::RealtimeWebSocketTests::test_ws_heartbeat_ping_pong_and_timeout_sweep",
+  "backend/tests/test_realtime_ws.py::RealtimeWebSocketTests::test_ws_rejects_invalid_role_and_missing_provider_id",
+  "backend/tests/test_teleconsult.py::TeleconsultTestCase::test_teleconsult_session_lifecycle"
+]

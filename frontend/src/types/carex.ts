@@ -147,6 +147,9 @@ export interface Booking {
   patientAge: number;
   patientPhone: string;
   patientAddress: string;
+  addressId?: string | null;
+  patientLat?: number | null;
+  patientLng?: number | null;
   date: string;
   timeSlot: string;
   status: BookingStatus;
@@ -166,6 +169,7 @@ export interface Booking {
   providerTitle?: string | null;
   providerAvatar?: string | null;
   providerRating?: number | null;
+  providerReviewCount?: number | null;
   providerExperienceYears?: number | null;
   providerSkills?: string[];
   providerQualifications?: string | null;
@@ -173,6 +177,9 @@ export interface Booking {
   statusMessage?: string;
   requestExpiresAt?: string | null;
   medicalNotes?: string;
+  prescriptionUrl?: string | null;
+  prescriptionFileName?: string | null;
+  prescriptions?: PatientPrescriptionRecord[];
   intakeIntent?: string;
   careDuration?: string;
   patientGender?: string;
@@ -183,6 +190,11 @@ export interface Booking {
   emergencyContactPhone?: string;
   otpCode?: string | null;
   startServiceOtp?: string | null;
+  start_otp?: string | null;
+  visit_otp?: string | null;
+  has_review?: boolean;
+  hasReview?: boolean;
+  review?: VisitReview | null;
   isCompletedByProvider?: boolean;
   completedByProviderAt?: string;
   isCompletedByPatient?: boolean;
@@ -198,6 +210,20 @@ export interface Booking {
     dressingCompleted: boolean;
   };
   createdAt: string;
+  dispatchOutcome?: string;
+  dispatchAttempts?: {
+    id: string;
+    providerId?: string | null;
+    attemptNumber: number;
+    passNumber: number;
+    outcome: string;
+    requestedAt?: string | null;
+    expiresAt?: string | null;
+    respondedAt?: string | null;
+  }[];
+  otpVerified?: boolean;
+  otpVerifiedAt?: string | null;
+  providerPayout?: number;
   vitalsRecorded?: {
     bloodPressure?: string;
     pulseRate?: string;
@@ -242,6 +268,8 @@ export interface HealthcareProvider {
   etaMinutes: number;
   isAvailable: boolean;
   currentLocationName: string;
+  latitude?: number | null;
+  longitude?: number | null;
   badges: string[];
   hourlyRate: number;
   completedVisits: number;
@@ -260,8 +288,8 @@ export interface HealthcareProvider {
 
 export interface PatientDemandPoint {
   id: string;
-  lat: number;
-  lng: number;
+  lat?: number | null;
+  lng?: number | null;
   isWithinRadius: boolean; // <= 10km vs > 10km
   areaName?: string;       // Explicit name for outer high-demand zones
   demandLevel: 'normal' | 'surge' | 'high';
@@ -274,6 +302,40 @@ export interface PatientDemandPoint {
 
 export type UserRole = 'patient' | 'provider' | 'admin';
 
+export interface PatientVitalRecord {
+  id: string;
+  patientId?: string;
+  bookingId?: string | null;
+  bloodPressureSys?: number | null;
+  bloodPressureDia?: number | null;
+  bloodPressure?: string | null;
+  heartRate?: number | null;
+  temperatureC?: number | null;
+  temperatureF?: number | null;
+  spO2?: number | null;
+  glucoseMgDl?: number | null;
+  notes?: string;
+  recordedAt?: string | null;
+}
+
+export interface PatientPrescriptionRecord {
+  id: string;
+  bookingId?: string | null;
+  patientId?: string;
+  providerId?: string | null;
+  name?: string;
+  medicationName?: string;
+  dosage?: string;
+  frequency?: string;
+  doctor: string;
+  instructions?: string;
+  durationDays?: number;
+  issuedAt?: string | null;
+  date: string;
+  fileUrl?: string | null;
+  fileName?: string | null;
+}
+
 export interface PatientUser {
   id: string;
   name: string;
@@ -282,6 +344,8 @@ export interface PatientUser {
   avatar: string;
   address: string;
   landmark?: string;
+  latitude?: number | null;
+  longitude?: number | null;
   age?: number;
   gender?: string;
   dateOfBirth?: string;
@@ -295,15 +359,7 @@ export interface PatientUser {
   };
   insuranceProvider?: string;
   insurancePolicyNumber?: string;
-  prescriptions?: {
-    id: string;
-    name?: string;
-    medicationName?: string;
-    dosage?: string;
-    frequency?: string;
-    doctor: string;
-    date: string;
-  }[];
+  prescriptions?: PatientPrescriptionRecord[];
 }
 
 export interface AppNotification {
@@ -323,5 +379,32 @@ export interface SavedAddress {
   address: string;
   fullAddress?: string;
   landmark?: string;
+  latitude?: number | null;
+  longitude?: number | null;
   isDefault?: boolean;
+}
+
+export interface VisitReview {
+  id: string;
+  bookingId: string;
+  patientId?: string;
+  providerId?: string;
+  rating: number;
+  tags: string[];
+  reviewText?: string | null;
+  createdAt?: string | null;
+}
+
+export interface AppFeedback {
+  id: string;
+  userId: string;
+  userRole: 'patient' | 'provider' | string;
+  userName?: string | null;
+  userEmail?: string | null;
+  userPhone?: string | null;
+  rating: number;
+  category: string;
+  comment?: string | null;
+  appVersion?: string | null;
+  createdAt?: string | null;
 }

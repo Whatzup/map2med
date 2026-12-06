@@ -1,14 +1,18 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { UserCheck } from 'lucide-react';
-import { useCareX } from '../../context/CareXContext';
 
 interface RadarScannerProps {
   onMatchFound?: () => void;
   autoProgress?: boolean;
 }
 
+const RADAR_NODES = [
+  { code: 'RN', dist: 'Zone A', x: 28, y: 35 },
+  { code: 'CL', dist: 'Zone B', x: 72, y: 38 },
+  { code: 'PT', dist: 'Zone C', x: 50, y: 76 },
+];
+
 export const RadarScanner: React.FC<RadarScannerProps> = ({ onMatchFound, autoProgress = true }) => {
-  const { providers, activeBooking } = useCareX();
   const [activeCandidate, setActiveCandidate] = useState(0);
   const [matchProgress, setMatchProgress] = useState(25);
   const hasTriggeredRef = useRef(false);
@@ -18,17 +22,9 @@ export const RadarScanner: React.FC<RadarScannerProps> = ({ onMatchFound, autoPr
     onMatchFoundRef.current = onMatchFound;
   }, [onMatchFound]);
 
-  const matchedProviderName = activeBooking?.providerName || (providers && providers[0]?.name) || 'Care Specialist';
-
-  const candidates = [
-    { name: providers[0]?.name || 'Specialist 1', role: 'RN Nurse', dist: '0.8 km', x: 28, y: 35 },
-    { name: matchedProviderName, role: 'Care Specialist', dist: '1.4 km', x: 72, y: 38 },
-    { name: providers[1]?.name || 'Specialist 2', role: 'Physio Tech', dist: '2.1 km', x: 50, y: 76 },
-  ];
-
   useEffect(() => {
     const candidateTimer = setInterval(() => {
-      setActiveCandidate((prev) => (prev + 1) % candidates.length);
+      setActiveCandidate((prev) => (prev + 1) % RADAR_NODES.length);
     }, 1800);
 
     const progressTimer = setInterval(() => {
@@ -84,13 +80,13 @@ export const RadarScanner: React.FC<RadarScannerProps> = ({ onMatchFound, autoPr
           <UserCheck className="w-4 h-4 text-white" />
         </div>
 
-        {/* Candidate Specialist Nodes on the radar */}
-        {candidates.map((cand, idx) => {
+        {/* Anonymized Radar Nodes */}
+        {RADAR_NODES.map((cand, idx) => {
           const isSelected = idx === 1;
           const isActive = activeCandidate === idx;
           return (
             <div
-              key={cand.name + idx}
+              key={cand.code + idx}
               className={`absolute transition-all duration-500 transform -translate-x-1/2 -translate-y-1/2 ${
                 isActive ? 'scale-110 z-20' : 'scale-95 z-10 opacity-80'
               }`}
@@ -101,16 +97,16 @@ export const RadarScanner: React.FC<RadarScannerProps> = ({ onMatchFound, autoPr
                   <span className="absolute -inset-1 rounded-full bg-emerald-400 opacity-75 animate-ping"></span>
                 )}
                 <div
-                  className={`w-7 h-7 rounded-full border-2 flex items-center justify-center text-[10px] font-bold shadow-sm ${
+                  className={`w-7 h-7 rounded-full border-2 flex items-center justify-center text-[9px] font-bold shadow-sm ${
                     isSelected
                       ? 'bg-emerald-600 border-white text-white ring-2 ring-emerald-400'
                       : 'bg-white border-emerald-500 text-emerald-800'
                   }`}
                 >
-                  {cand.name.charAt(0)}
+                  {cand.code}
                 </div>
 
-                {/* Candidate badge */}
+                {/* Anonymized zone badge */}
                 <div className="absolute -bottom-4 left-1/2 transform -translate-x-1/2 bg-slate-900/90 text-white text-[8px] font-medium px-1.5 py-0.2 rounded-full whitespace-nowrap shadow-xs">
                   {cand.dist}
                 </div>
@@ -125,10 +121,10 @@ export const RadarScanner: React.FC<RadarScannerProps> = ({ onMatchFound, autoPr
         <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse"></span>
         <span className="text-[11px] font-semibold text-emerald-800">
           {matchProgress < 50
-            ? 'Scanning certified specialists near your location...'
+            ? 'Scanning verified specialists near your location...'
             : matchProgress < 85
-            ? 'Matching clinical skills: Injections, Phlebotomy & Physio...'
-            : `Best match confirmed: ${matchedProviderName} (1.4 km)`}
+            ? 'Matching required clinical skills & live availability...'
+            : 'Contacting matched specialist for 20s confirmation...'}
         </span>
       </div>
     </div>

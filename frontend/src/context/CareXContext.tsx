@@ -10,13 +10,40 @@ import {
   BookingAddon, 
   PaymentMethod,
   PatientUser,
-  AppNotification
+  PatientVitalRecord,
+  AppNotification,
+  SavedAddress,
+  VisitReview
 } from '../types/carex';
-import { INITIAL_PATIENT, INITIAL_PROVIDERS, INITIAL_BOOKINGS } from '../data/mockData';
 import { calculateAgeFromDob, getDisplayAge } from '../lib/dateUtils';
 import { ActiveBookingGuardModal } from '../components/modals/ActiveBookingGuardModal';
 import { FlowCartItem, FlowServiceItem, FlowSpecialist, ScreenId } from '../types/flowTypes';
-import { INITIAL_CART_ITEMS, ASSIGNED_SPECIALIST, ADDRESSES, ALL_SERVICES_CATALOG } from '../data/flowMockData';
+import { api, ApiError, isServiceUnavailableError } from '../api/client';
+import { RealtimeEvent, RealtimeEventClient } from '../services/realtimeClient';
+
+const EMPTY_PATIENT: PatientUser = {
+  id: '',
+  name: '',
+  email: '',
+  phone: '',
+  avatar: '',
+  address: '',
+  landmark: '',
+  age: 0,
+  gender: '',
+  dateOfBirth: '',
+  bloodGroup: '',
+  allergies: '',
+  medicalHistory: '',
+  emergencyContact: {
+    name: '',
+    relationship: '',
+    phone: '',
+  },
+  insuranceProvider: '',
+  insurancePolicyNumber: '',
+  prescriptions: [],
+};
 
 export type NavigationTab = 
   | 'home' 
@@ -25,7 +52,8 @@ export type NavigationTab =
   | 'nearby' 
   | 'patient-portal' 
   | 'provider-portal' 
-  | 'admin-portal' 
+  | 'provider-visits'
+  | 'provider-notifications'
   | 'all-screens';
 
 export interface ToastMessage {
@@ -47,14 +75,7 @@ export interface DbStats {
   pendingDocs: number;
 }
 
-export interface SavedAddress {
-  id: string;
-  label: string;
-  address: string;
-  fullAddress?: string;
-  landmark?: string;
-  isDefault?: boolean;
-}
+export type { SavedAddress };
 
 export const ACTIVE_BOOKING_STATUSES = [
   'requested',
@@ -111,10 +132,37 @@ interface CareXContextType {
   
   // Database status & live stats
   isLoadingDb: boolean;
+  isDbAvailable: boolean;
+  dbError: string | null;
+  clearDbError: () => void;
   dbStats: DbStats | null;
-  refreshData: () => Promise<void>;
+  refreshData: (forceFull?: boolean) => Promise<void>;
   refreshSingleBooking: (bookingId: string) => Promise<Booking | null>;
+  fetchProviderVisits: (
+    providerId: string,
+    statusFilter?: 'active' | 'completed' | 'cancelled' | 'all',
+    search?: string
+  ) => Promise<{
+    visits: Booking[];
+    counts: { active: number; completed: number; cancelled: number; all: number };
+    totalEarningsMonth: number;
+  }>;
+  getCachedProviderVisits: (
+    providerId: string,
+    statusFilter?: 'active' | 'completed' | 'cancelled' | 'all',
+    search?: string
+  ) => {
+    visits: Booking[];
+    counts: { active: number; completed: number; cancelled: number; all: number };
+    totalEarningsMonth: number;
+  } | null;
+  invalidateProviderVisitsCache: (providerId?: string) => void;
+  fetchVisitDetail: (visitId: string, providerId?: string) => Promise<Booking | null>;
   submitProviderReview: (data: { bookingId?: string; providerId: string; rating: number; comment?: string }) => Promise<void>;
+  submitVisitReview: (
+    bookingId: string,
+    data: { rating: number; tags: string[]; reviewText?: string }
+  ) => Promise<{ success: boolean; review?: VisitReview; booking?: Booking; error?: string; status?: number }>;
 
   // Actions
   startBookingWithService: (service: ServiceItem) => void;
@@ -156,8 +204,15 @@ interface CareXContextType {
   resetDatabase: () => Promise<void>;
   
   // Profile Management (Patient & Provider)
+  patientVitals: PatientVitalRecord[];
+  isLoadingMedicalRecords: boolean;
+  refreshPatientMedicalRecords: (patientIdOverride?: string) => Promise<void>;
   updatePatientProfile: (updatedData: Partial<PatientUser>) => Promise<void>;
-  addPatientPrescription: (name: string, doctor: string) => Promise<void>;
+  addPatientPrescription: (
+    name: string,
+    doctor: string,
+    options?: { dosage?: string; frequency?: string; durationDays?: number; instructions?: string }
+  ) => Promise<void>;
   updateProviderProfile: (providerId: string, updatedData: Partial<HealthcareProvider>) => Promise<void>;
   requestProviderPayout: (providerId: string, amount: number) => Promise<void>;
   uploadProviderCredential: (providerId: string, docType: string, fileName: string) => Promise<void>;
@@ -184,7 +239,7 @@ interface CareXContextType {
   // Bell Icon Notifications & Dispatch Alerts
   notifications: AppNotification[];
   unreadNotifCount: number;
-  fetchNotifications: () => Promise<void>;
+  fetchNotifications: (force?: boolean) => Promise<void>;
   markNotificationRead: (id: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
   clearAllNotifications: () => Promise<void>;
@@ -199,7 +254,7 @@ interface CareXContextType {
   // Session state
   isLoggedIn: boolean;
   setIsLoggedIn: (loggedIn: boolean) => void;
-  logout: () => void;
+  logout: () => Promise<void>;
 
   // 5-Screen Patient Root Flow state & operations
   patientFlowMode: 'simulator' | 'panoramic';
@@ -230,20 +285,23 @@ interface CareXContextType {
   providerCancelActiveBooking: (bookingId?: string, reason?: string) => Promise<any>;
 
   // Dual-Mode Provider Assignment & 20-Second Request Lifecycle API
-  fetchEligibleProviders: (serviceIds?: string[], patientLat?: number, patientLng?: number, bookingId?: string) => Promise<any[]>;
+  fetchEligibleProviders: (serviceIds?: string[], patientLat?: number, patientLng?: number, bookingId?: string, mode?: 'choose' | 'auto') => Promise<any[]>;
   sendBookingRequestToProvider: (bookingId: string, providerId: string) => Promise<any>;
   checkBookingRequestStatus: (bookingId: string) => Promise<any>;
   respondToBookingRequest: (requestId: string, action: 'ACCEPT' | 'DECLINE', providerId?: string) => Promise<any>;
   switchToAutoAssign: (bookingId: string) => Promise<any>;
   retryBookingDispatch: (bookingId: string) => Promise<any>;
   fetchIncomingRequestsForProvider: (providerId: string) => Promise<any[]>;
+  isRealtimeConnected: boolean;
+  subscribeRealtimeEvent: (listener: (event: RealtimeEvent) => void) => () => void;
 }
 
 const CareXContext = createContext<CareXContextType | undefined>(undefined);
 
 export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [activeRole, setActiveRoleState] = useState<UserRole>(() => {
-    return (localStorage.getItem('carex_active_role') as UserRole) || 'patient';
+    const saved = localStorage.getItem('carex_active_role');
+    return saved === 'provider' ? 'provider' : 'patient';
   });
 
   // Always default to 'home'
@@ -258,6 +316,43 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   });
   const lastCancelTimestampRef = useRef<number>(0);
   const isCancellingRef = useRef<boolean>(false);
+  const catalogLoadedRef = useRef<boolean>(false);
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const lastNotifFetchRef = useRef<number>(0);
+  const notifInFlightRef = useRef<Promise<void> | null>(null);
+  const [isRealtimeConnected, setIsRealtimeConnected] = useState<boolean>(false);
+  const realtimeClientRef = useRef<RealtimeEventClient | null>(null);
+  const realtimeListenersRef = useRef<Set<(event: RealtimeEvent) => void>>(new Set());
+  const subscribeRealtimeEvent = useCallback((listener: (event: RealtimeEvent) => void) => {
+    realtimeListenersRef.current.add(listener);
+    return () => {
+      realtimeListenersRef.current.delete(listener);
+    };
+  }, []);
+  const providerVisitsCacheRef = useRef<
+    Record<
+      string,
+      {
+        data: {
+          visits: Booking[];
+          counts: { active: number; completed: number; cancelled: number; all: number };
+          totalEarningsMonth: number;
+        };
+        ts: number;
+      }
+    >
+  >({});
+  const providerVisitsInFlightRef = useRef<
+    Record<
+      string,
+      | Promise<{
+          visits: Booking[];
+          counts: { active: number; completed: number; cancelled: number; all: number };
+          totalEarningsMonth: number;
+        }>
+      | undefined
+    >
+  >({});
 
   const setFlowCurrentScreen = useCallback((s: ScreenId) => {
     setFlowCurrentScreenState(s);
@@ -267,25 +362,19 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  const [cartItems, setCartItems] = useState<FlowCartItem[]>(() => {
-    const saved = localStorage.getItem('carex_flow_cart');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      } catch {}
-    }
-    return [];
-  });
-
+  const [cartItems, setCartItems] = useState<FlowCartItem[]>([]);
+  const cartItemsRef = useRef<FlowCartItem[]>([]);
+  useEffect(() => {
+    cartItemsRef.current = cartItems;
+  }, [cartItems]);
   useEffect(() => {
     try {
-      localStorage.setItem('carex_flow_cart', JSON.stringify(cartItems));
+      localStorage.removeItem('carex_flow_cart');
     } catch {}
-  }, [cartItems]);
+  }, []);
 
   const [deliveryAddress, setDeliveryAddressState] = useState<string>(() => {
-    return localStorage.getItem('carex_flow_address') || ADDRESSES[0].address;
+    return localStorage.getItem('carex_flow_address') || '';
   });
 
   const setDeliveryAddress = useCallback((addr: string) => {
@@ -296,42 +385,39 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   // Loaded directly from Hostinger MySQL database
-  const [services, setServices] = useState<ServiceItem[]>(() => ALL_SERVICES_CATALOG as any[]);
+  const [services, setServices] = useState<ServiceItem[]>([]);
+  const servicesRef = useRef<ServiceItem[]>([]);
+  useEffect(() => {
+    servicesRef.current = services;
+  }, [services]);
   const [categories, setCategories] = useState<ServiceCategoryGroup[]>([]);
   const [careDurationPlans, setCareDurationPlans] = useState<CareDurationPlan[]>([]);
-  const [providers, setProviders] = useState<HealthcareProvider[]>(() => INITIAL_PROVIDERS);
-  const [bookings, setBookings] = useState<Booking[]>(() => {
-    const saved = localStorage.getItem('carex_user_bookings');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch {}
-    }
-    return INITIAL_BOOKINGS;
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('carex_user_bookings', JSON.stringify(bookings));
-    } catch {}
-  }, [bookings]);
+  const [providers, setProviders] = useState<HealthcareProvider[]>([]);
+  const [bookings, setBookings] = useState<Booking[]>([]);
   const [dbStats, setDbStats] = useState<DbStats | null>(null);
   const [isLoadingDb, setIsLoadingDb] = useState<boolean>(true);
+  const [isDbAvailable, setIsDbAvailable] = useState<boolean>(false);
+  const [dbError, setDbError] = useState<string | null>(null);
+  const clearDbError = useCallback(() => setDbError(null), []);
+
+  const [patientVitals, setPatientVitals] = useState<PatientVitalRecord[]>([]);
+  const [isLoadingMedicalRecords, setIsLoadingMedicalRecords] = useState<boolean>(false);
 
   const [patientUser, setPatientUserState] = useState<PatientUser>(() => {
     const saved = localStorage.getItem('carex_patient_user');
-    if (!saved) return INITIAL_PATIENT;
+    if (!saved) return EMPTY_PATIENT;
     try {
       const parsed = JSON.parse(saved);
       if (parsed) {
         return {
+          ...EMPTY_PATIENT,
           ...parsed,
-          age: getDisplayAge(parsed.dateOfBirth, parsed.age, 35),
+          age: getDisplayAge(parsed.dateOfBirth, parsed.age, 0),
+          prescriptions: [],
         };
       }
     } catch {}
-    return INITIAL_PATIENT;
+    return EMPTY_PATIENT;
   });
 
   const [selectedServiceForBooking, setSelectedServiceForBooking] = useState<ServiceItem | null>(null);
@@ -378,14 +464,37 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return val === 'true';
   });
 
+  const patientUserRef = useRef<PatientUser>(patientUser);
+  const isLoggedInRef = useRef<boolean>(isLoggedIn);
+  const activeRoleRef = useRef<UserRole>(activeRole);
+  const bookingsRef = useRef<Booking[]>(bookings);
+
+  useEffect(() => {
+    patientUserRef.current = patientUser;
+  }, [patientUser]);
+
+  useEffect(() => {
+    isLoggedInRef.current = isLoggedIn;
+  }, [isLoggedIn]);
+
+  useEffect(() => {
+    activeRoleRef.current = activeRole;
+  }, [activeRole]);
+
+  useEffect(() => {
+    bookingsRef.current = bookings;
+  }, [bookings]);
+
   const setIsLoggedIn = (loggedIn: boolean) => {
+    isLoggedInRef.current = loggedIn;
     setIsLoggedInState(loggedIn);
     if (loggedIn) {
       localStorage.setItem('carex_is_logged_in', 'true');
     } else {
       localStorage.removeItem('carex_is_logged_in');
       localStorage.removeItem('carex_patient_user');
-      setPatientUserState(INITIAL_PATIENT);
+      patientUserRef.current = EMPTY_PATIENT;
+      setPatientUserState(EMPTY_PATIENT);
     }
   };
 
@@ -407,41 +516,118 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const fetchUserAddresses = useCallback(async (uid: string) => {
     if (!uid) return;
     try {
-      const res = await fetch(`/api/users/${uid}/addresses`);
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          setSavedAddresses(data);
+      const data = await api.getUserAddresses(uid);
+      if (Array.isArray(data)) {
+        setSavedAddresses(data);
+        if (data.length > 0) {
           const def = data.find((a: SavedAddress) => a.isDefault) || data[0];
           setSelectedAddressState(def);
           setDeliveryAddressState(def.address);
-          return;
+          if (def.latitude != null || def.longitude != null) {
+            setPatientUserState(prev => ({
+              ...prev,
+              latitude: def.latitude ?? prev.latitude ?? null,
+              longitude: def.longitude ?? prev.longitude ?? null,
+            }));
+          }
         }
       }
     } catch (e) {
       console.warn('Failed to fetch addresses:', e);
+      if (isServiceUnavailableError(e)) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+      }
     }
   }, []);
+
+  const deriveFlowImageType = (serviceId: string, title: string, category: string): string => {
+    const id = (serviceId || '').toLowerCase();
+    const t = (title || '').toLowerCase();
+    const c = (category || '').toLowerCase();
+    if (c.includes('wound') || id.includes('wound') || t.includes('wound') || t.includes('dressing') || t.includes('suture')) return 'wound';
+    if (c.includes('physio') || id.includes('physio') || t.includes('physio') || t.includes('rehab')) return 'physio';
+    if (c.includes('lab') || c.includes('diagnostics') || id.includes('lab') || t.includes('blood')) return 'blood-test';
+    if (c.includes('elder') || c.includes('attendant') || t.includes('elder') || t.includes('attendant')) return 'elder';
+    if (c.includes('vitals') || id.includes('vital') || t.includes('vital') || t.includes('ecg')) return 'vitals';
+    if (id.includes('iv') || t.includes('iv') || t.includes('drip')) return 'iv-drip';
+    if (t.includes('vaccin')) return 'vaccine';
+    if (id.includes('im') || t.includes('im ')) return 'im-injection';
+    return 'injection';
+  };
+
+  const mapServerCartRowsToFlowItems = useCallback((rows: any[]): FlowCartItem[] => {
+    if (!Array.isArray(rows)) return [];
+    return rows.map((r: any) => {
+      const sid = String(r.serviceId || r.service_id || '');
+      const catalogMatch = servicesRef.current.find((s) => s.id === sid);
+      const title = catalogMatch?.laymanTitle || catalogMatch?.title || r.laymanTitle || r.name || 'Healthcare Service';
+      const subtitle = catalogMatch?.laymanSubtitle || catalogMatch?.subtitle || r.laymanSubtitle || r.subtitle || 'Home Visit';
+      const category = catalogMatch?.categoryCode || catalogMatch?.category || r.category || 'injections';
+      return {
+        service: {
+          id: sid,
+          title,
+          subtitle,
+          laymanTitle: title,
+          laymanSubtitle: subtitle,
+          price: Number(catalogMatch?.price ?? r.price ?? 0),
+          unit: catalogMatch?.baseAmountLabel || r.baseAmountLabel || 'per visit',
+          category: category as any,
+          imageType: deriveFlowImageType(sid, title, category),
+          duration: catalogMatch?.duration || r.duration || '',
+          description: catalogMatch?.description || '',
+          includes: catalogMatch?.includes || [],
+        },
+        quantity: Math.max(1, Number(r.quantity || 1)),
+      };
+    });
+  }, []);
+
+  const fetchUserCart = useCallback(async (uid: string) => {
+    if (!uid || uid === 'usr-patient-default' || uid === 'usr-default') return;
+    try {
+      const rows = await api.getCart(uid);
+      if (Array.isArray(rows)) {
+        setCartItems(mapServerCartRowsToFlowItems(rows));
+      }
+    } catch (e) {
+      console.warn('Failed to fetch MySQL cart:', e);
+      if (isServiceUnavailableError(e)) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+      }
+    }
+  }, [mapServerCartRowsToFlowItems]);
 
   useEffect(() => {
     if (isLoggedIn && patientUser?.id) {
       fetchUserAddresses(patientUser.id);
+      if (activeRoleRef.current === 'patient') {
+        fetchUserCart(patientUser.id);
+      }
     } else {
-      const defaultAddrs: SavedAddress[] = [
-        { id: 'addr-01', label: 'HOME', address: 'BIS DLF Phase 5, Gurugram', fullAddress: 'BIS DLF Phase 5, Gurugram', isDefault: true },
-        { id: 'addr-02', label: 'WORK', address: 'Cyber City Tower 4B, Sector 24, Gurugram', fullAddress: 'Cyber City Tower 4B, Sector 24, Gurugram', isDefault: false },
-        { id: 'addr-03', label: 'OTHER', address: 'Golf Course Road, Sector 54, Gurugram', fullAddress: 'Golf Course Road, Sector 54, Gurugram', isDefault: false }
-      ];
-      setSavedAddresses(defaultAddrs);
-      setSelectedAddressState(defaultAddrs[0]);
-      setDeliveryAddressState(defaultAddrs[0].address);
+      setSavedAddresses([]);
+      setSelectedAddressState(null);
+      setDeliveryAddressState('');
+      if (!isLoggedIn) {
+        setCartItems([]);
+      }
     }
-  }, [isLoggedIn, patientUser?.id, fetchUserAddresses]);
+  }, [isLoggedIn, patientUser?.id, fetchUserAddresses, fetchUserCart]);
 
   const setSelectedAddress = useCallback((addr: SavedAddress | null) => {
     setSelectedAddressState(addr);
     if (addr) {
       setDeliveryAddressState(addr.address);
+      if (addr.latitude != null || addr.longitude != null) {
+        setPatientUserState(prev => ({
+          ...prev,
+          address: addr.address || prev.address,
+          latitude: addr.latitude ?? prev.latitude ?? null,
+          longitude: addr.longitude ?? prev.longitude ?? null,
+        }));
+      }
       try {
         localStorage.setItem('carex_selected_address', JSON.stringify(addr));
         localStorage.setItem('carex_flow_address', addr.address);
@@ -457,28 +643,21 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const addSavedAddress = useCallback(async (newAddr: Omit<SavedAddress, 'id'>) => {
     const uid = patientUser?.id || 'usr-default';
-    let created: SavedAddress = {
-      ...newAddr,
-      id: `addr-${Date.now().toString(36)}`
-    };
-
     try {
-      const res = await fetch(`/api/users/${uid}/addresses`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(newAddr),
-      });
-      if (res.ok) {
-        created = await res.json();
+      const created = await api.addUserAddress(uid, newAddr);
+      setSavedAddresses(prev => [created, ...prev.filter(a => a.id !== created.id)]);
+      setSelectedAddress(created);
+      showToast('Address Saved', `${created.label || 'Location'} saved to Hostinger MySQL.`, 'success');
+      return created;
+    } catch (err: any) {
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
       }
-    } catch (e) {
-      console.warn('API save address error:', e);
+      showToast('Save Address Failed', msg, 'error');
+      throw new Error(msg);
     }
-
-    setSavedAddresses(prev => [created, ...prev.filter(a => a.id !== created.id)]);
-    setSelectedAddress(created);
-    showToast('Address Saved', `${created.label || 'Location'} added to your saved addresses.`, 'success');
-    return created;
   }, [patientUser?.id, setSelectedAddress, showToast]);
 
   const [serviceMode, setServiceModeState] = useState<'instant' | 'scheduled'>(() => {
@@ -522,7 +701,27 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     localStorage.setItem('carex_active_provider_id', id);
   };
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    const currentUid = patientUser?.id || '';
+    const currentProvId = activeProviderId || '';
+    const currentRole = activeRole;
+
+    try {
+      await api.logout({
+        userId: currentUid,
+        providerId: currentProvId,
+        role: currentRole,
+      });
+    } catch {
+      // Proceed with local session teardown cleanly even if logout log call fails
+    }
+
+    try {
+      sessionStorage.setItem('carex_skip_splash', '1');
+    } catch {}
+
+    isLoggedInRef.current = false;
+    patientUserRef.current = EMPTY_PATIENT;
     setIsLoggedInState(false);
     localStorage.removeItem('carex_is_logged_in');
     localStorage.removeItem('carex_active_role');
@@ -531,74 +730,73 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     localStorage.removeItem('carex_saved_addresses');
     localStorage.removeItem('carex_selected_address');
     localStorage.removeItem('carex_flow_address');
-    setPatientUserState(INITIAL_PATIENT);
+    localStorage.removeItem('carex_flow_cart');
+    localStorage.removeItem('carex_notifications');
+    setPatientUserState(EMPTY_PATIENT);
+    setPatientVitals([]);
     setSavedAddresses([]);
     setSelectedAddressState(null);
     setDeliveryAddressState('');
     setCartItems([]);
+    setNotifications([]);
+    setBookings([]);
     setActiveProviderIdState('');
     setActiveTabState('home');
-  }, []);
+    providerVisitsCacheRef.current = {};
+    providerVisitsInFlightRef.current = {};
+    lastNotifFetchRef.current = 0;
+  }, [patientUser?.id, activeProviderId, activeRole]);
 
-  // Bell Icon Notifications & Dispatch Alerts State
-  const [notifications, setNotifications] = useState<AppNotification[]>(() => {
-    const saved = localStorage.getItem('carex_notifications');
-    if (saved) {
+  // Bell Icon Notifications & Dispatch Alerts State (strictly MySQL-backed, zero static fallback)
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+
+  const resolveNotificationTargetId = useCallback(() => {
+    if (activeRole === 'provider') {
+      return activeProviderId || providers[0]?.id || patientUser.id || '';
+    }
+    return patientUser.id || patientUser.phone || 'usr-default';
+  }, [activeRole, activeProviderId, providers, patientUser.id, patientUser.phone]);
+
+  const fetchNotifications = useCallback(async (force: boolean = false) => {
+    const uid = resolveNotificationTargetId();
+    if (!uid) return;
+    if (!force && notifInFlightRef.current) {
+      return notifInFlightRef.current;
+    }
+    if (!force && Date.now() - lastNotifFetchRef.current < 1500) {
+      return;
+    }
+
+    const reqPromise = (async () => {
       try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      } catch (e) {
-        // ignore
-      }
-    }
-    return [
-      {
-        id: 'notif-dispatch-network',
-        title: 'Dispatch Network Operational',
-        body: 'Map2Medic live rapid medical dispatch is active. Paramedic units and nurses on standby.',
-        type: 'dispatch',
-        isRead: false,
-        createdAt: new Date().toISOString()
-      }
-    ];
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('carex_notifications', JSON.stringify(notifications));
-    } catch (e) {
-      // storage quota protection
-    }
-  }, [notifications]);
-
-  const fetchNotifications = useCallback(async () => {
-    try {
-      const uid = patientUser.id || patientUser.phone || 'usr-default';
-      const res = await fetch(`/api/users/${uid}/notifications`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.notifications && Array.isArray(data.notifications) && data.notifications.length > 0) {
-          setNotifications(prev => {
-            const map = new Map<string, AppNotification>();
-            data.notifications.forEach((n: AppNotification) => map.set(n.id, n));
-            prev.forEach(n => {
-              if (!map.has(n.id)) map.set(n.id, n);
-            });
-            return Array.from(map.values()).sort((a, b) => 
+        lastNotifFetchRef.current = Date.now();
+        const data = await api.getNotifications(uid);
+        if (data && Array.isArray(data.notifications)) {
+          setIsDbAvailable(true);
+          setDbError(null);
+          setNotifications(
+            data.notifications.sort((a: AppNotification, b: AppNotification) =>
               new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
-            );
-          });
+            )
+          );
         }
+      } catch (e) {
+        console.warn('Notifications fetch error:', e);
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+      } finally {
+        notifInFlightRef.current = null;
       }
-    } catch (e) {
-      console.warn('Notifications fetch error:', e);
-    }
-  }, [patientUser.id, patientUser.phone]);
+    })();
+
+    notifInFlightRef.current = reqPromise;
+    return reqPromise;
+  }, [resolveNotificationTargetId]);
 
   const markNotificationRead = useCallback(async (id: string) => {
     setNotifications(prev => prev.map(n => n.id === id ? { ...n, isRead: true } : n));
     try {
-      await fetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
+      await api.markNotificationRead(id);
     } catch (e) {
       console.warn('Mark read error:', e);
     }
@@ -606,100 +804,314 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const markAllNotificationsRead = useCallback(async () => {
     setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
-  }, []);
+    const uid = resolveNotificationTargetId();
+    if (!uid) return;
+    try {
+      await api.markAllNotificationsRead(uid);
+    } catch (e) {
+      console.warn('Mark all read error:', e);
+    }
+  }, [resolveNotificationTargetId]);
 
   const clearAllNotifications = useCallback(async () => {
     setNotifications([]);
-    localStorage.removeItem('carex_notifications');
-  }, []);
+    const uid = resolveNotificationTargetId();
+    if (!uid) return;
+    try {
+      await api.clearUserNotifications(uid);
+    } catch (e) {
+      console.warn('Clear notifications error:', e);
+    }
+  }, [resolveNotificationTargetId]);
 
   const unreadNotifCount = notifications.filter(n => !n.isRead).length;
 
-  // Function to re-fetch all data from Neon DB
-  const refreshData = useCallback(async () => {
+  useEffect(() => {
+    if (isLoggedIn) {
+      fetchNotifications();
+    }
+  }, [isLoggedIn, activeRole, activeProviderId, fetchNotifications]);
+
+  // Function to re-fetch live data from Hostinger MySQL database (zero static/mock fallbacks)
+  const refreshData = useCallback(async (forceFull: boolean = false) => {
+    if (refreshInFlightRef.current && !forceFull) {
+      return refreshInFlightRef.current;
+    }
+
+    const runRefresh = (async () => {
+      try {
+        const shouldFetchCatalog = forceFull || !catalogLoadedRef.current;
+        const currentLoggedIn = isLoggedInRef.current;
+        const currentRole = activeRoleRef.current;
+        const currentPatient = patientUserRef.current;
+        const profileUid = (currentPatient?.id || '').trim();
+        const sanitizedUid =
+          profileUid && profileUid !== 'usr-patient-default' && profileUid !== 'usr-default'
+            ? profileUid
+            : '';
+        const profileEmail = (currentPatient?.email || '').trim();
+        const profilePhone = (currentPatient?.phone || '').trim();
+        const shouldFetchPatientProfile =
+          currentLoggedIn &&
+          currentRole === 'patient' &&
+          Boolean(sanitizedUid || profileEmail || profilePhone);
+
+        const [dbStatusRes, provRes, bookRes, profileRes, srvRes, statsRes, catRes, durRes] = await Promise.allSettled([
+          api.getDbStatus(),
+          api.getProviders(),
+          api.getBookings(),
+          shouldFetchPatientProfile
+            ? api
+                .getPatientProfile({
+                  uid: sanitizedUid || undefined,
+                  email: profileEmail || undefined,
+                  phone: profilePhone || undefined,
+                })
+                .catch((err) => (err instanceof ApiError && err.status === 404 ? null : Promise.reject(err)))
+            : Promise.resolve(null),
+          shouldFetchCatalog ? api.getServices() : Promise.resolve(null),
+          shouldFetchCatalog ? api.getStats() : Promise.resolve(null),
+          shouldFetchCatalog ? api.getCategories() : Promise.resolve(null),
+          shouldFetchCatalog ? api.getCareDurations() : Promise.resolve(null),
+        ]);
+
+        const dbHealthOk =
+          dbStatusRes.status === 'fulfilled' &&
+          Boolean(dbStatusRes.value && dbStatusRes.value.isDbAvailable === true);
+        const provFailed = provRes.status === 'rejected';
+        const bookFailed = bookRes.status === 'rejected';
+        const profileFailed = profileRes.status === 'rejected';
+        const srvFailed = shouldFetchCatalog && srvRes.status === 'rejected';
+        const statsFailed = shouldFetchCatalog && statsRes.status === 'rejected';
+        const catFailed = shouldFetchCatalog && catRes.status === 'rejected';
+        const durFailed = shouldFetchCatalog && durRes.status === 'rejected';
+
+        if (!dbHealthOk || provFailed || bookFailed || profileFailed || srvFailed || statsFailed || catFailed || durFailed) {
+          setIsDbAvailable(false);
+          setDbError('Database Connection Error / Service Unavailable');
+        } else {
+          setIsDbAvailable(true);
+          setDbError(null);
+        }
+
+        if (shouldFetchCatalog) {
+          if (catRes.status === 'fulfilled' && Array.isArray(catRes.value)) {
+            setCategories(catRes.value);
+          } else if (catFailed || !dbHealthOk) {
+            setCategories([]);
+          }
+          if (durRes.status === 'fulfilled' && Array.isArray(durRes.value)) {
+            setCareDurationPlans(durRes.value);
+          } else if (durFailed || !dbHealthOk) {
+            setCareDurationPlans([]);
+          }
+          if (srvRes.status === 'fulfilled' && Array.isArray(srvRes.value)) {
+            const mappedServices = srvRes.value.map((s: any) => ({
+              ...s,
+              title: s.laymanTitle || s.title || s.name || 'Healthcare Service',
+              subtitle: s.laymanSubtitle || s.subtitle || s.subCategoryName || 'Home Visit',
+              name: s.name || s.title || 'Healthcare Service',
+              price: Number(s.price || 0)
+            }));
+            setServices(mappedServices);
+            catalogLoadedRef.current = true;
+          } else if (srvFailed || !dbHealthOk) {
+            setServices([]);
+            catalogLoadedRef.current = false;
+          }
+          if (statsRes.status === 'fulfilled' && statsRes.value) {
+            setDbStats(statsRes.value);
+          }
+        }
+
+        if (
+          profileRes.status === 'fulfilled' &&
+          profileRes.value &&
+          typeof profileRes.value === 'object' &&
+          profileRes.value.name &&
+          isLoggedInRef.current &&
+          activeRoleRef.current === 'patient'
+        ) {
+          const p = profileRes.value as Partial<PatientUser>;
+          const activePat = patientUserRef.current;
+          const returnedId = (p.id || '').trim();
+          const activeId = (activePat?.id || '').trim();
+          const returnedEmail = (p.email || '').trim().toLowerCase();
+          const activeEmail = (activePat?.email || '').trim().toLowerCase();
+          const returnedPhoneNorm = (p.phone || '').replace(/\D/g, '').slice(-10);
+          const activePhoneNorm = (activePat?.phone || '').replace(/\D/g, '').slice(-10);
+
+          const isMatchingUser =
+            (activeId && returnedId && activeId === returnedId) ||
+            (activeEmail && returnedEmail && activeEmail === returnedEmail) ||
+            (activePhoneNorm && returnedPhoneNorm && activePhoneNorm === returnedPhoneNorm);
+
+          if (isMatchingUser) {
+            setPatientUserState(prev => {
+              const nextDob = p.dateOfBirth || prev.dateOfBirth;
+              const nextAge = getDisplayAge(nextDob, p.age ?? prev.age, prev.age || 0);
+              const merged: PatientUser = {
+                ...prev,
+                id: p.id || prev.id,
+                name: p.name || prev.name,
+                email: p.email || prev.email,
+                phone: p.phone || prev.phone,
+                avatar: p.avatar !== undefined ? p.avatar : prev.avatar,
+                address: p.address || prev.address,
+                landmark: p.landmark || prev.landmark,
+                latitude: p.latitude !== undefined ? p.latitude : prev.latitude,
+                longitude: p.longitude !== undefined ? p.longitude : prev.longitude,
+                age: nextAge,
+                gender: p.gender || prev.gender,
+                dateOfBirth: nextDob,
+                bloodGroup: p.bloodGroup || prev.bloodGroup,
+                allergies: p.allergies !== undefined ? p.allergies : prev.allergies,
+                medicalHistory: p.medicalHistory !== undefined ? p.medicalHistory : prev.medicalHistory,
+                insuranceProvider: p.insuranceProvider || prev.insuranceProvider,
+                insurancePolicyNumber: p.insurancePolicyNumber || prev.insurancePolicyNumber,
+                emergencyContact: p.emergencyContact || prev.emergencyContact
+              };
+              patientUserRef.current = merged;
+              try {
+                const { prescriptions: _omitRx, ...cacheSafe } = merged;
+                localStorage.setItem('carex_patient_user', JSON.stringify(cacheSafe));
+              } catch {}
+              return merged;
+            });
+          }
+          const medicalId = (p.id || activePat?.id || '').trim();
+          if (medicalId && medicalId !== 'usr-patient-default' && medicalId !== 'usr-default') {
+            Promise.allSettled([
+              api.getPatientPrescriptions(medicalId),
+              api.getPatientVitals(medicalId),
+            ]).then(([rxRes, vitRes]) => {
+              if (rxRes.status === 'fulfilled' && Array.isArray(rxRes.value?.prescriptions)) {
+                setPatientUserState((prev) => {
+                  const next = { ...prev, prescriptions: rxRes.value.prescriptions };
+                  patientUserRef.current = next;
+                  return next;
+                });
+              }
+              if (vitRes.status === 'fulfilled' && Array.isArray(vitRes.value?.vitals)) {
+                setPatientVitals(vitRes.value.vitals);
+              }
+            });
+          }
+        }
+
+        if (provRes.status === 'fulfilled' && Array.isArray(provRes.value)) {
+          setProviders(provRes.value);
+        } else if (provFailed || !dbHealthOk) {
+          setProviders([]);
+        }
+
+        if (bookRes.status === 'fulfilled' && Array.isArray(bookRes.value)) {
+          const validBookings = bookRes.value.filter((b: any) => Boolean(b && typeof b === 'object' && b.id && b.status));
+          setBookings(validBookings);
+        } else if (bookFailed || !dbHealthOk) {
+          setBookings([]);
+        }
+      } catch (err) {
+        console.warn('DB sync warning:', err);
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+        setProviders([]);
+        setBookings([]);
+      } finally {
+        refreshInFlightRef.current = null;
+        setIsLoadingDb(false);
+      }
+    })();
+
+    refreshInFlightRef.current = runRefresh;
+    return runRefresh;
+  }, []);
+
+  const invalidateProviderVisitsCache = useCallback((providerId?: string) => {
+    if (!providerId) {
+      providerVisitsCacheRef.current = {};
+      return;
+    }
+    const prefix = `${providerId}::`;
+    Object.keys(providerVisitsCacheRef.current).forEach((k) => {
+      if (k.startsWith(prefix)) {
+        delete providerVisitsCacheRef.current[k];
+      }
+    });
+  }, []);
+
+  const getCachedProviderVisits = useCallback((
+    providerId: string,
+    statusFilter: 'active' | 'completed' | 'cancelled' | 'all' = 'all',
+    search: string = ''
+  ) => {
+    if (!providerId) return null;
+    const key = `${providerId}::${statusFilter}::${search.trim().toLowerCase()}`;
+    return providerVisitsCacheRef.current[key]?.data || null;
+  }, []);
+
+  const fetchProviderVisits = useCallback(async (
+    providerId: string,
+    statusFilter: 'active' | 'completed' | 'cancelled' | 'all' = 'all',
+    search: string = ''
+  ) => {
+    const key = `${providerId}::${statusFilter}::${search.trim().toLowerCase()}`;
+    const existingRequest = providerVisitsInFlightRef.current[key];
+    if (existingRequest) {
+      return existingRequest;
+    }
+
+    const requestPromise = (async () => {
+      try {
+        const data = await api.getVisits({ providerId, status: statusFilter, search });
+        setIsDbAvailable(true);
+        setDbError(null);
+        const parsed = {
+          visits: Array.isArray(data.visits) ? data.visits : [],
+          counts: data.counts || { active: 0, completed: 0, cancelled: 0, all: 0 },
+          totalEarningsMonth: Number(data.totalEarningsMonth || 0),
+        };
+        if (providerId) {
+          providerVisitsCacheRef.current[key] = { data: parsed, ts: Date.now() };
+        }
+        return parsed;
+      } catch (err: any) {
+        const msg = err?.message || 'Database Connection Error / Service Unavailable';
+        setIsDbAvailable(false);
+        setDbError(msg);
+        throw new Error(msg);
+      }
+    })();
+
+    providerVisitsInFlightRef.current[key] = requestPromise;
     try {
-      const ts = Date.now();
-      const [srvRes, provRes, bookRes, profileRes, statsRes, catRes, durRes] = await Promise.allSettled([
-        fetch(`/api/services?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : []),
-        fetch(`/api/providers?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : []),
-        fetch(`/api/bookings?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : []),
-        fetch(`/api/patient/profile?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null),
-        fetch(`/api/stats?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : null),
-        fetch(`/api/v1/categories?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : []),
-        fetch(`/api/v1/care-durations?_t=${ts}`, { cache: 'no-store' }).then(r => r.ok ? r.json() : []),
-      ]);
-
-      if (catRes.status === 'fulfilled' && Array.isArray(catRes.value) && catRes.value.length > 0) {
-        setCategories(catRes.value);
-      }
-      if (durRes.status === 'fulfilled' && Array.isArray(durRes.value) && durRes.value.length > 0) {
-        setCareDurationPlans(durRes.value);
-      }
-
-      if (srvRes.status === 'fulfilled' && Array.isArray(srvRes.value) && srvRes.value.length > 0) {
-        const mappedServices = srvRes.value.map((s: any) => ({
-          ...s,
-          title: s.laymanTitle || s.title || s.name || 'Healthcare Service',
-          subtitle: s.laymanSubtitle || s.subtitle || s.subCategoryName || 'Home Visit',
-          name: s.name || s.title || 'Healthcare Service',
-          price: Number(s.price || 0)
-        }));
-        setServices(mappedServices);
-      } else {
-        setServices(ALL_SERVICES_CATALOG as any[]);
-      }
-
-      if (profileRes.status === 'fulfilled' && profileRes.value && typeof profileRes.value === 'object' && profileRes.value.name) {
-        const p = profileRes.value;
-        setPatientUserState(prev => ({
-          ...prev,
-          name: p.name || prev.name,
-          email: p.email || prev.email,
-          phone: p.phone || prev.phone,
-          address: p.address || prev.address,
-          landmark: p.landmark || prev.landmark,
-          age: p.age || prev.age,
-          gender: p.gender || prev.gender,
-          dateOfBirth: p.dateOfBirth || prev.dateOfBirth,
-          bloodGroup: p.bloodGroup || prev.bloodGroup,
-          allergies: p.allergies || prev.allergies,
-          medicalHistory: p.medicalHistory || prev.medicalHistory,
-          insuranceProvider: p.insuranceProvider || prev.insuranceProvider,
-          insurancePolicyNumber: p.insurancePolicyNumber || prev.insurancePolicyNumber,
-          emergencyContact: p.emergencyContact || prev.emergencyContact
-        }));
-      }
-
-      if (provRes.status === 'fulfilled' && Array.isArray(provRes.value) && provRes.value.length > 0) {
-        setProviders(provRes.value);
-      }
-      if (bookRes.status === 'fulfilled' && Array.isArray(bookRes.value)) {
-        const validBookings = bookRes.value.filter((b: any) => Boolean(b && typeof b === 'object' && b.id && b.status));
-        setBookings(validBookings);
-        try {
-          localStorage.setItem('carex_user_bookings', JSON.stringify(validBookings));
-        } catch {}
-      }
-      if (statsRes.status === 'fulfilled' && statsRes.value) {
-        setDbStats(statsRes.value);
-      }
-    } catch (err) {
-      console.warn('DB sync warning:', err);
+      return await requestPromise;
     } finally {
-      setIsLoadingDb(false);
+      delete providerVisitsInFlightRef.current[key];
+    }
+  }, []);
+
+  const fetchVisitDetail = useCallback(async (visitId: string, providerId?: string): Promise<Booking | null> => {
+    try {
+      const data = await api.getVisitDetail(visitId, providerId);
+      return data.visit || null;
+    } catch (err) {
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+        throw new Error('Database Connection Error / Service Unavailable');
+      }
+      return null;
     }
   }, []);
 
   // Single active visit status refresh without full profile reload
   const refreshSingleBooking = async (bookingId: string): Promise<Booking | null> => {
     try {
-      const res = await fetch(`/api/bookings/${bookingId}?_t=${Date.now()}`, { cache: 'no-store' });
-      if (res.ok) {
-        const updatedBooking: Booking = await res.json();
-        setBookings(prev => prev.map(b => b.id === bookingId ? updatedBooking : b));
-        showToast('Visit Synced', `Latest status for appointment #${bookingId} updated from Hostinger MySQL DB.`, 'success');
-        return updatedBooking;
-      }
+      const updatedBooking: Booking = await api.getBooking(bookingId);
+      setBookings(prev => prev.map(b => b.id === bookingId ? updatedBooking : b));
+      showToast('Visit Synced', `Latest status for appointment #${bookingId} updated from Hostinger MySQL DB.`, 'success');
+      return updatedBooking;
     } catch (err) {
       console.warn('Single booking refresh warning:', err);
     }
@@ -709,156 +1121,275 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Submit Patient Rating & Review for Healthcare Provider
   const submitProviderReview = async (data: { bookingId?: string; providerId: string; rating: number; comment?: string }) => {
     try {
-      const res = await fetch('/api/reviews', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          bookingId: data.bookingId,
-          patientId: patientUser.id,
-          providerId: data.providerId,
-          rating: data.rating,
-          comment: data.comment
-        }),
+      await api.createReview({
+        bookingId: data.bookingId,
+        patientId: patientUser.id,
+        providerId: data.providerId,
+        rating: data.rating,
+        comment: data.comment
       });
-      if (res.ok) {
-        showToast('Rating Submitted ⭐', 'Thank you! Your feedback has been saved to the provider profile.', 'success');
-        await refreshData();
-      }
-    } catch (err) {
+      invalidateProviderVisitsCache(data.providerId);
+      showToast('Rating Submitted ⭐', 'Thank you! Your feedback has been saved to the provider profile.', 'success');
+      await refreshData();
+    } catch (err: any) {
       console.error('Submit review error:', err);
-      showToast('Rating Saved', 'Review recorded successfully.', 'success');
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', 'Could not save your review to the database.', 'error');
+      } else {
+        showToast('Review Save Failed', msg, 'error');
+      }
     }
   };
 
-  // Helper to reliably broadcast synchronization events across all open tabs & windows
-  const broadcastSyncEvent = useCallback((event: any) => {
-    if (typeof window === 'undefined') return;
-
-    // 1. BroadcastChannel (modern zero-latency API)
-    if ('BroadcastChannel' in window) {
+  const submitVisitReview = useCallback(
+    async (
+      bookingId: string,
+      data: { rating: number; tags: string[]; reviewText?: string }
+    ): Promise<{ success: boolean; review?: VisitReview; booking?: Booking; error?: string; status?: number }> => {
       try {
-        const channel = new BroadcastChannel('carex_realtime_sync');
-        channel.postMessage(event);
-        setTimeout(() => {
-          try { channel.close(); } catch {}
-        }, 1200);
-      } catch {}
+        const effectiveUserId = (patientUser?.id || '').trim() || undefined;
+        const res = await api.submitVisitReview(
+          bookingId,
+          {
+            rating: data.rating,
+            tags: data.tags,
+            reviewText: data.reviewText,
+            patientId: effectiveUserId,
+          },
+          effectiveUserId
+        );
+
+        if (res?.booking) {
+          setBookings((prev) => prev.map((b) => (b.id === bookingId ? res.booking! : b)));
+        } else if (res?.review) {
+          setBookings((prev) =>
+            prev.map((b) =>
+              b.id === bookingId
+                ? { ...b, has_review: true, hasReview: true, review: res.review }
+                : b
+            )
+          );
+        }
+
+        if (res?.providerStats?.providerId) {
+          const stats = res.providerStats;
+          setProviders((prev) =>
+            prev.map((p) =>
+              p.id === stats.providerId
+                ? {
+                    ...p,
+                    rating: stats.averageRating,
+                    reviewCount: stats.totalReviews,
+                  }
+                : p
+            )
+          );
+          invalidateProviderVisitsCache(stats.providerId);
+        } else {
+          invalidateProviderVisitsCache();
+        }
+
+        showToast('Rating Submitted', 'Thank you! Your visit review has been saved.', 'success');
+        return { success: true, review: res?.review, booking: res?.booking };
+      } catch (err: any) {
+        const msg = err?.message || 'Unable to save visit review right now.';
+        const status = err instanceof ApiError ? err.status : undefined;
+        if (isServiceUnavailableError(err)) {
+          setIsDbAvailable(false);
+          setDbError(msg);
+        }
+        if (status === 409) {
+          await refreshSingleBooking(bookingId);
+        }
+        return { success: false, error: msg, status };
+      }
+    },
+    [patientUser?.id, invalidateProviderVisitsCache, showToast, refreshSingleBooking]
+  );
+
+  const handleRealtimeEvent = useCallback((event: RealtimeEvent) => {
+    if (!event || !event.type) return;
+
+    const incomingBooking = event.booking && typeof event.booking === 'object' ? (event.booking as Booking) : null;
+    const targetBookingId = event.bookingId || incomingBooking?.id;
+
+    if (targetBookingId && !(isCancellingRef.current && event.type !== 'booking_cancelled')) {
+      if (incomingBooking && incomingBooking.id) {
+        setBookings((prev) => {
+          const idx = prev.findIndex((b) => b && b.id === incomingBooking.id);
+          if (idx === -1) {
+            return [incomingBooking, ...prev];
+          }
+          const existing = prev[idx];
+          const merged: Booking = { ...existing, ...incomingBooking };
+          if (
+            existing.status === merged.status &&
+            existing.providerId === merged.providerId &&
+            existing.providerName === merged.providerName &&
+            existing.maskedCallEnabled === merged.maskedCallEnabled &&
+            existing.statusMessage === merged.statusMessage &&
+            existing.requestExpiresAt === merged.requestExpiresAt &&
+            existing.isCompletedByPatient === merged.isCompletedByPatient &&
+            existing.isCompletedByProvider === merged.isCompletedByProvider &&
+            existing.has_review === merged.has_review &&
+            existing.hasReview === merged.hasReview &&
+            JSON.stringify(existing.review || null) === JSON.stringify(merged.review || null) &&
+            JSON.stringify(existing.vitalsRecorded || null) === JSON.stringify(merged.vitalsRecorded || null) &&
+            JSON.stringify(existing.bookingItems || []) === JSON.stringify(merged.bookingItems || [])
+          ) {
+            return prev;
+          }
+          const next = [...prev];
+          next[idx] = merged;
+          return next;
+        });
+      } else {
+        const mappedStatus = (event.bookingStatus ||
+          (event.type === 'booking_cancelled'
+            ? 'cancelled'
+            : event.type === 'booking_completed'
+            ? 'completed'
+            : event.type === 'completion_confirmed'
+            ? 'awaiting_completion_confirmation'
+            : event.type === 'no_provider_available'
+            ? 'no_provider_available'
+            : undefined)) as BookingStatus | undefined;
+
+        setBookings((prev) =>
+          prev.map((b) => {
+            if (!b || b.id !== targetBookingId) return b;
+            return {
+              ...b,
+              ...(mappedStatus ? { status: mappedStatus } : {}),
+              ...(event.vitalsRecorded ? { vitalsRecorded: { ...b.vitalsRecorded, ...event.vitalsRecorded } } : {}),
+              ...(event.expiresAt !== undefined ? { requestExpiresAt: event.expiresAt } : {}),
+            };
+          })
+        );
+      }
     }
 
-    // 2. LocalStorage storage event fallback (guaranteed to fire in all other tabs/windows)
-    try {
-      localStorage.setItem('carex_sync_event', JSON.stringify({ ...event, _t: Date.now() }));
-    } catch {}
-  }, []);
-
-  // Real-time synchronization listeners across open tabs/windows
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    const applyBookingUpdate = (bookingId: string, status: BookingStatus, vitals?: any, checklist?: any) => {
-      setBookings(prev => prev.map(b => {
-        if (b.id === bookingId) {
-          return {
-            ...b,
-            status,
-            vitalsRecorded: vitals ? { ...b.vitalsRecorded, ...vitals } : b.vitalsRecorded,
-            progressChecklist: checklist ? { ...(b.progressChecklist || {}), ...checklist } : b.progressChecklist
-          };
-        }
-        return b;
-      }));
-    };
-
-    // 1. BroadcastChannel listener
-    let channel: BroadcastChannel | null = null;
-    if ('BroadcastChannel' in window) {
-      try {
-        channel = new BroadcastChannel('carex_realtime_sync');
-        channel.onmessage = (e: MessageEvent) => {
-          if (e.data?.type === 'REFRESH_ALL') {
-            refreshData();
-          } else if (e.data?.type === 'BOOKING_STATUS_CHANGED') {
-            const { bookingId, status, vitals, checklist } = e.data;
-            applyBookingUpdate(bookingId, status, vitals, checklist);
-          }
-        };
-      } catch {}
+    if (event.type === 'booking_accepted' && event.providerId) {
+      setProviders((prev) => prev.map((p) => (p.id === event.providerId ? { ...p, isAvailable: false } : p)));
+    } else if ((event.type === 'booking_completed' || event.type === 'booking_cancelled') && event.providerId) {
+      setProviders((prev) => prev.map((p) => (p.id === event.providerId ? { ...p, isAvailable: true } : p)));
+    } else if (event.type === 'booking_reviewed' && event.providerId && (event as any).providerStats) {
+      const stats = (event as any).providerStats;
+      setProviders((prev) =>
+        prev.map((p) =>
+          p.id === event.providerId
+            ? {
+                ...p,
+                rating: stats.averageRating ?? p.rating,
+                reviewCount: stats.totalReviews ?? p.reviewCount,
+              }
+            : p
+        )
+      );
     }
 
-    // 2. Storage event listener (works across any tabs/iframes sharing origin)
-    const handleStorage = (e: StorageEvent) => {
-      if (e.key === 'carex_sync_event' && e.newValue) {
-        try {
-          const data = JSON.parse(e.newValue);
-          if (data?.type === 'REFRESH_ALL') {
-            refreshData();
-          } else if (data?.type === 'BOOKING_STATUS_CHANGED') {
-            const { bookingId, status, vitals, checklist } = data;
-            applyBookingUpdate(bookingId, status, vitals, checklist);
-          }
-        } catch {}
-      }
-    };
-    window.addEventListener('storage', handleStorage);
+    invalidateProviderVisitsCache(event.providerId);
 
-    return () => {
-      if (channel) {
-        try { channel.close(); } catch {}
-      }
-      window.removeEventListener('storage', handleStorage);
-    };
-  }, [refreshData]);
+    if (
+      [
+        'dispatch_offer',
+        'booking_accepted',
+        'completion_confirmed',
+        'booking_completed',
+        'booking_cancelled',
+        'vitals_updated',
+      ].includes(event.type)
+    ) {
+      fetchNotifications(true);
+    }
 
-  // Continuous background auto-sync: Automatically updates patient & provider view when either clicks an action
-  useEffect(() => {
-    const pollTimer = setInterval(async () => {
-      if (isCancellingRef.current || Date.now() - lastCancelTimestampRef.current < 2500) {
-        return;
+    if (
+      (event.type === 'vitals_updated' || event.type === 'booking_completed') &&
+      activeRoleRef.current === 'patient' &&
+      isLoggedInRef.current
+    ) {
+      const pid = (patientUserRef.current?.id || '').trim();
+      if (pid && pid !== 'usr-patient-default' && pid !== 'usr-default') {
+        api.getPatientVitals(pid)
+          .then((res) => {
+            if (Array.isArray(res?.vitals)) {
+              setPatientVitals(res.vitals);
+            }
+          })
+          .catch(() => {});
       }
+    }
+
+    realtimeListenersRef.current.forEach((listener) => {
       try {
-        const res = await fetch(`/api/bookings?_t=${Date.now()}`, { cache: 'no-store' });
-        if (isCancellingRef.current || Date.now() - lastCancelTimestampRef.current < 2500) {
-          return;
-        }
-        if (res.ok) {
-          const fresh = await res.json();
-          if (Array.isArray(fresh)) {
-            const safeFresh = fresh.filter((b: any) => Boolean(b && typeof b === 'object' && b.id && b.status));
-            setBookings(prev => {
-              // Accurate ID-based comparison so status, provider, and item changes propagate reliably
-              const changed = prev.length !== safeFresh.length || 
-                safeFresh.some(fb => {
-                  const match = prev.find(pb => pb && pb.id === fb.id);
-                  return !match ||
-                    match.status !== fb.status ||
-                    match.providerId !== fb.providerId ||
-                    match.providerName !== fb.providerName ||
-                    match.maskedCallEnabled !== fb.maskedCallEnabled ||
-                    match.statusMessage !== fb.statusMessage ||
-                    match.requestExpiresAt !== fb.requestExpiresAt ||
-                    JSON.stringify(match.bookingItems || []) !== JSON.stringify(fb.bookingItems || []);
-                });
-              return changed ? safeFresh : prev;
-            });
-          }
-        }
-      } catch {
-        // silent background poll
+        listener(event);
+      } catch (err) {
+        console.warn('Realtime listener error:', err);
       }
-    }, 2000);
+    });
+  }, [invalidateProviderVisitsCache, fetchNotifications]);
 
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {
+  const wsProviderId =
+    activeRole === 'provider' ? activeProviderId || providers[0]?.id || '' : '';
+  const wsUserId =
+    activeRole === 'patient' ? patientUser.id || 'usr-patient-default' : '';
+
+  // Real-time WebSocket subscription (replaces 2s HTTP polling & BroadcastChannel)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (activeRole === 'provider' && !wsProviderId) {
+      setIsRealtimeConnected(false);
+      return;
+    }
+
+    if (!realtimeClientRef.current) {
+      realtimeClientRef.current = new RealtimeEventClient();
+    }
+    const client = realtimeClientRef.current;
+
+    client.connect({
+      role: activeRole,
+      userId: wsUserId || undefined,
+      providerId: wsProviderId || undefined,
+      bookingIds: bookingsRef.current.map((b) => b.id).filter(Boolean),
+      onEvent: handleRealtimeEvent,
+      onStatusChange: (connected) => {
+        setIsRealtimeConnected(connected);
+        if (connected) {
+          setIsDbAvailable(true);
+          setDbError(null);
+        }
+      },
+      onReconnect: () => {
+        invalidateProviderVisitsCache();
         refreshData();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisible);
+        if (isLoggedInRef.current) {
+          fetchNotifications(true);
+        }
+      },
+    });
 
     return () => {
-      clearInterval(pollTimer);
-      document.removeEventListener('visibilitychange', onVisible);
+      client.disconnect();
     };
-  }, [refreshData]);
+  }, [
+    activeRole,
+    wsUserId,
+    wsProviderId,
+    handleRealtimeEvent,
+    invalidateProviderVisitsCache,
+    refreshData,
+    fetchNotifications,
+  ]);
+
+  const bookingIdsSignature = bookings.map((b) => b.id).filter(Boolean).join(',');
+  useEffect(() => {
+    if (!bookingIdsSignature) return;
+    realtimeClientRef.current?.updateBookingsSubscription(bookingIdsSignature.split(','));
+  }, [bookingIdsSignature]);
 
   // Initial load on mount
   useEffect(() => {
@@ -873,15 +1404,15 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
 
   const setActiveRole = (role: UserRole, navigateToPortal: boolean = false) => {
-    setActiveRoleState(role);
-    localStorage.setItem('carex_active_role', role);
+    const safeRole: UserRole = role === 'provider' ? 'provider' : 'patient';
+    activeRoleRef.current = safeRole;
+    setActiveRoleState(safeRole);
+    localStorage.setItem('carex_active_role', safeRole);
     if (navigateToPortal) {
-      if (role === 'patient') {
-        setActiveTabState('patient-portal');
-      } else if (role === 'provider') {
+      if (safeRole === 'provider') {
         setActiveTabState('provider-portal');
-      } else if (role === 'admin') {
-        setActiveTabState('admin-portal');
+      } else {
+        setActiveTabState('patient-portal');
       }
     }
   };
@@ -895,36 +1426,30 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // OTP Login to Profile: Directly takes user to their profile view
   const loginWithOtp = async (identifier: string, role: UserRole, code?: string): Promise<boolean> => {
     try {
-      const res = await fetch('/api/auth/otp/verify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier, code: code || '8421', role }),
-      });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        showToast('Invalid Code', err.error || 'Please enter the correct verification code', 'error');
-        return false;
-      }
-
-      const data = await res.json();
-      const resolvedRole = (data.role || role) as UserRole;
+      const data = await api.verifyOtp(identifier, code || '8421', role);
+      const rawRole = data.role || data.user?.role || role;
+      const resolvedRole: UserRole = rawRole === 'provider' ? 'provider' : 'patient';
 
       if (data.success && data.user) {
+        isLoggedInRef.current = true;
+        activeRoleRef.current = resolvedRole;
         setIsLoggedInState(true);
         localStorage.setItem('carex_is_logged_in', 'true');
         const u = data.user;
         if (resolvedRole === 'patient') {
+          localStorage.removeItem('carex_saved_addresses');
+          localStorage.removeItem('carex_selected_address');
+          localStorage.removeItem('carex_flow_address');
           const pat = u.patient;
-          const mergedPatient: PatientUser = {
-            id: u.uid || (pat ? pat.userId : `usr-${Date.now()}`),
+          let mergedPatient: PatientUser = {
+            id: u.uid || u.id || (pat ? pat.userId : `usr-${Date.now()}`),
             name: u.name || pat?.name || 'Patient User',
             email: u.email || '',
             phone: u.phone || pat?.phone || '',
             address: u.address || pat?.address || '',
             avatar: pat?.avatar || u.avatar || '',
             dateOfBirth: pat?.dateOfBirth || '',
-            age: pat?.dateOfBirth ? calculateAgeFromDob(pat.dateOfBirth) : (pat?.age ?? 35),
+            age: pat?.dateOfBirth ? calculateAgeFromDob(pat.dateOfBirth) : (pat?.age ?? 0),
             gender: pat?.gender || '',
             bloodGroup: pat?.bloodGroup || '',
             allergies: pat?.allergies || '',
@@ -936,14 +1461,60 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             },
             prescriptions: []
           };
+          try {
+            const fullProfile = await api.getPatientProfile({
+              uid: mergedPatient.id || undefined,
+              email: mergedPatient.email || undefined,
+              phone: mergedPatient.phone || undefined,
+            });
+            if (fullProfile && typeof fullProfile === 'object') {
+              const nextDob = fullProfile.dateOfBirth || mergedPatient.dateOfBirth;
+              mergedPatient = {
+                ...mergedPatient,
+                ...fullProfile,
+                id: fullProfile.id || mergedPatient.id,
+                name: fullProfile.name || mergedPatient.name,
+                email: fullProfile.email || mergedPatient.email,
+                phone: fullProfile.phone || mergedPatient.phone,
+                dateOfBirth: nextDob,
+                age: getDisplayAge(nextDob, fullProfile.age ?? mergedPatient.age, mergedPatient.age || 0),
+                emergencyContact: fullProfile.emergencyContact || mergedPatient.emergencyContact,
+              };
+            }
+          } catch (profileErr) {
+            if (!(profileErr instanceof ApiError && profileErr.status === 404)) {
+              console.warn('Patient profile hydration notice:', profileErr);
+            }
+          }
+          patientUserRef.current = mergedPatient;
           setPatientUserState(mergedPatient);
-          localStorage.setItem('carex_patient_user', JSON.stringify(mergedPatient));
+          try {
+            const { prescriptions: _omitRx, ...cacheSafe } = mergedPatient;
+            localStorage.setItem('carex_patient_user', JSON.stringify(cacheSafe));
+          } catch {}
+          if (mergedPatient.id && mergedPatient.id !== 'usr-patient-default' && mergedPatient.id !== 'usr-default') {
+            Promise.allSettled([
+              api.getPatientPrescriptions(mergedPatient.id),
+              api.getPatientVitals(mergedPatient.id),
+            ]).then(([rxRes, vitRes]) => {
+              if (rxRes.status === 'fulfilled' && Array.isArray(rxRes.value?.prescriptions)) {
+                setPatientUserState((prev) => {
+                  const next = { ...prev, prescriptions: rxRes.value.prescriptions };
+                  patientUserRef.current = next;
+                  return next;
+                });
+              }
+              if (vitRes.status === 'fulfilled' && Array.isArray(vitRes.value?.vitals)) {
+                setPatientVitals(vitRes.value.vitals);
+              }
+            });
+          }
         } else if (resolvedRole === 'provider') {
           const prov = u.provider || providers.find(p => p.email?.toLowerCase() === u.email?.toLowerCase() || p.phone === u.phone);
           if (prov) {
             setActiveProviderId(prov.id);
           } else {
-            const freshProviders = await fetch('/api/providers').then(r => r.ok ? r.json() : []);
+            const freshProviders = await api.getProviders().catch(() => []);
             const matchedFresh = freshProviders.find((p: any) => p.email?.toLowerCase() === u.email?.toLowerCase() || p.phone === u.phone);
             const finalId = matchedFresh ? matchedFresh.id : (u.id || u.uid || '');
             if (finalId) {
@@ -954,14 +1525,26 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       // Update active role
+      activeRoleRef.current = resolvedRole;
       setActiveRoleState(resolvedRole);
+      try {
+        localStorage.setItem('carex_active_role', resolvedRole);
+      } catch {}
+      if (resolvedRole === 'provider') {
+        setActiveTabState('provider-visits');
+      }
       setIsAuthModalOpen(false);
       return true;
     } catch (error: any) {
       console.error('OTP login error:', error);
-      setActiveRoleState(role);
-      setIsAuthModalOpen(false);
-      return true;
+      if (error instanceof ApiError && error.status !== 503) {
+        showToast('Invalid Code', error.message || 'Please enter the correct verification code', 'error');
+        return false;
+      }
+      setIsDbAvailable(false);
+      setDbError('Database Connection Error / Service Unavailable');
+      showToast('Service Unavailable', 'Database Connection Error / Service Unavailable', 'error');
+      return false;
     }
   };
 
@@ -981,48 +1564,135 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     };
 
+    patientUserRef.current = updated;
     setPatientUserState(updated);
-    localStorage.setItem('carex_patient_user', JSON.stringify(updated));
+    try {
+      const { prescriptions: _omitRx, ...cacheSafe } = updated;
+      localStorage.setItem('carex_patient_user', JSON.stringify(cacheSafe));
+    } catch {}
 
     try {
-      await fetch('/api/users/profile', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: updated.email,
-          name: updated.name,
-          phone: updated.phone,
-          address: updated.address,
-          age: updated.age,
-          gender: updated.gender,
-          dateOfBirth: updated.dateOfBirth,
-          bloodGroup: updated.bloodGroup,
-          allergies: updated.allergies,
-          medicalHistory: updated.medicalHistory,
-          emergencyContactPhone: updated.emergencyContact?.phone,
-          insuranceProvider: updated.insuranceProvider,
-          insurancePolicyNumber: updated.insurancePolicyNumber,
-        }),
+      const res = await api.updatePatientProfile({
+        uid: updated.id,
+        email: updated.email,
+        name: updated.name,
+        phone: updated.phone,
+        avatar: updated.avatar ?? '',
+        address: updated.address,
+        latitude: updated.latitude,
+        longitude: updated.longitude,
+        age: updated.age,
+        gender: updated.gender,
+        dateOfBirth: updated.dateOfBirth,
+        bloodGroup: updated.bloodGroup,
+        allergies: updated.allergies,
+        medicalHistory: updated.medicalHistory,
+        emergencyContactName: updated.emergencyContact?.name,
+        emergencyContactRelationship: updated.emergencyContact?.relationship,
+        emergencyContactPhone: updated.emergencyContact?.phone,
+        insuranceProvider: updated.insuranceProvider,
+        insurancePolicyNumber: updated.insurancePolicyNumber,
       });
+      const resolvedUid = res?.uid || res?.id;
+      if (resolvedUid && resolvedUid !== updated.id) {
+        const synced = { ...updated, id: resolvedUid };
+        patientUserRef.current = synced;
+        setPatientUserState(synced);
+        try {
+          const { prescriptions: _omitRx2, ...cacheSafeSynced } = synced;
+          localStorage.setItem('carex_patient_user', JSON.stringify(cacheSafeSynced));
+        } catch {}
+      }
     } catch (err: any) {
       console.warn('MySQL user sync notice:', err);
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', 'Could not persist profile update to MySQL.', 'error');
+      } else {
+        showToast('Profile Update Failed', msg, 'error');
+      }
     }
   };
 
-  // Add prescription/lab slip to patient profile
-  const addPatientPrescription = async (name: string, doctor: string) => {
-    const newRx = {
-      id: `rx-${Date.now().toString(36)}`,
-      name,
-      doctor,
-      date: new Date().toISOString().split('T')[0]
-    };
-    const updated = {
-      ...patientUser,
-      prescriptions: [newRx, ...(patientUser.prescriptions || [])]
-    };
-    setPatientUserState(updated);
-    localStorage.setItem('carex_patient_user', JSON.stringify(updated));
+  const refreshPatientMedicalRecords = useCallback(async (patientIdOverride?: string) => {
+    const pid = (patientIdOverride || patientUserRef.current?.id || '').trim();
+    if (!pid || pid === 'usr-patient-default' || pid === 'usr-default') {
+      return;
+    }
+    setIsLoadingMedicalRecords(true);
+    try {
+      const [rxRes, vitRes] = await Promise.all([
+        api.getPatientPrescriptions(pid),
+        api.getPatientVitals(pid),
+      ]);
+      if (Array.isArray(rxRes?.prescriptions)) {
+        setPatientUserState((prev) => {
+          const next = { ...prev, prescriptions: rxRes.prescriptions };
+          patientUserRef.current = next;
+          return next;
+        });
+      }
+      if (Array.isArray(vitRes?.vitals)) {
+        setPatientVitals(vitRes.vitals);
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+      }
+    } finally {
+      setIsLoadingMedicalRecords(false);
+    }
+  }, []);
+
+  // Add prescription/lab slip to patient profile (persisted directly to Hostinger MySQL)
+  const addPatientPrescription = async (
+    name: string,
+    doctor: string,
+    options?: { dosage?: string; frequency?: string; durationDays?: number; instructions?: string }
+  ) => {
+    const pid = (patientUserRef.current?.id || '').trim();
+    if (!pid || pid === 'usr-patient-default' || pid === 'usr-default') {
+      const errMsg = 'Please sign in to save prescriptions to your medical record.';
+      showToast('Sign In Required', errMsg, 'warning');
+      throw new Error(errMsg);
+    }
+    try {
+      const res = await api.createPatientPrescription(pid, {
+        medicationName: name.trim(),
+        doctor: (doctor || 'Attending Physician').trim(),
+        dosage: options?.dosage?.trim() || 'As directed',
+        frequency: options?.frequency?.trim() || 'Once daily',
+        durationDays: options?.durationDays || 7,
+        instructions: options?.instructions?.trim() || '',
+      });
+      const savedRx = res?.prescription;
+      if (savedRx) {
+        setPatientUserState((prev) => {
+          const next = {
+            ...prev,
+            prescriptions: [savedRx, ...(prev.prescriptions || []).filter((r) => r.id !== savedRx.id)],
+          };
+          patientUserRef.current = next;
+          return next;
+        });
+      } else {
+        await refreshPatientMedicalRecords(pid);
+      }
+    } catch (err: any) {
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', 'Could not save prescription to MySQL.', 'error');
+      } else {
+        showToast('Save Prescription Failed', msg, 'error');
+      }
+      throw err;
+    }
   };
 
   // Update Provider Profile (Title, Bio, Phone, Email, Rate, City, Badges, DOB, Age)
@@ -1043,22 +1713,22 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       const newProv: HealthcareProvider = {
         id: providerId,
-        name: finalData.name || 'Care Specialist RN',
+        name: finalData.name || 'Care Specialist',
         title: finalData.title || 'Registered Nurse (RN)',
-        avatar: '/assets/ui/hero_doctor.png',
-        rating: 4.9,
-        reviewCount: 1,
-        experienceYears: 4,
-        distanceKm: 2.1,
-        etaMinutes: 15,
-        isAvailable: true,
-        currentLocationName: finalData.currentLocationName || 'Delhi NCR',
-        badges: ['Verified Practitioner', 'Sterile Protocol'],
-        hourlyRate: 350,
+        avatar: finalData.avatar || '/assets/ui/hero_doctor.png',
+        rating: 0,
+        reviewCount: 0,
+        experienceYears: finalData.experienceYears || 0,
+        distanceKm: 0,
+        etaMinutes: 0,
+        isAvailable: false,
+        currentLocationName: finalData.currentLocationName || '',
+        badges: [],
+        hourlyRate: finalData.hourlyRate || 0,
         completedVisits: 0,
         phone: finalData.phone || '',
         email: finalData.email || '',
-        bio: 'Certified Registered Nurse specializing in doorstep clinical care & vitals monitoring.',
+        bio: finalData.bio || '',
         documents: [],
         pendingPayout: 0,
         totalEarningsMonth: 0,
@@ -1071,62 +1741,55 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     localStorage.setItem('carex_active_provider_id', providerId);
 
     try {
-      await fetch(`/api/providers/${providerId}/profile`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(finalData),
-      });
+      await api.updateProviderProfile(providerId, finalData);
     } catch (err: any) {
       console.warn('MySQL provider sync notice:', err);
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', 'Could not update provider profile in MySQL.', 'error');
+      } else {
+        showToast('Profile Sync Failed', msg, 'error');
+      }
     }
   };
 
   // Request Provider Payout Cashout
   const requestProviderPayout = async (providerId: string, amount: number) => {
-    setProviders(prev => prev.map(p => {
-      if (p.id === providerId) {
-        return { ...p, pendingPayout: 0 };
+    try {
+      await api.createPayout({ providerId, amount, payoutMethod: 'direct_deposit' });
+      setProviders(prev => prev.map(p => (p.id === providerId ? { ...p, pendingPayout: 0 } : p)));
+      showToast('Payout Requested', `₹${amount.toFixed(2)} payout logged to MySQL ledger.`, 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', 'Could not submit payout request.', 'error');
+      } else {
+        showToast('Payout Failed', msg, 'error');
       }
-      return p;
-    }));
-
-    showToast('Payout Requested', `$${amount.toFixed(2)} transferred to your linked bank account (ETA: 1-2 business days).`, 'success');
+    }
   };
 
   // Upload Provider Credential Document
   const uploadProviderCredential = async (providerId: string, docType: string, fileName: string) => {
-    const newDocId = `doc-${Date.now().toString(36)}`;
-    const newDoc = {
-      id: newDocId,
-      docType: docType as any,
-      fileName,
-      uploadedAt: new Date().toISOString().split('T')[0],
-      status: 'pending_review' as const,
-      expiryDate: '2029-12-31'
-    };
-
-    setProviders(prev => prev.map(p => {
-      if (p.id === providerId) {
-        return {
-          ...p,
-          documents: [newDoc, ...p.documents]
-        };
-      }
-      return p;
-    }));
-
     try {
-      await fetch(`/api/providers/${providerId}/documents`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ docType, fileName }),
-      });
+      await api.uploadProviderDocument(providerId, docType, fileName);
       await refreshData();
-    } catch (err) {
+      showToast('Document Uploaded', `"${fileName}" submitted for Medical Board audit and approval.`, 'info');
+    } catch (err: any) {
       console.warn('Hostinger MySQL doc sync warning:', err);
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', 'Could not upload credential document.', 'error');
+      } else {
+        showToast('Upload Failed', msg, 'error');
+      }
     }
-
-    showToast('Document Uploaded', `"${fileName}" submitted for Medical Board audit and approval.`, 'info');
   };
 
   // Active Booking Enforcement Calculation
@@ -1261,7 +1924,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const randomNum = Math.floor(1000 + Math.random() * 9000);
     const newId = `CX-2026-${randomNum}`;
     
-    const assignedProv = data.provider || providers.find(p => p.isAvailable) || providers[0];
+    const assignedProv = data.provider;
     const addonTotal = data.addons.reduce((acc, curr) => acc + curr.price, 0);
     const platformFee = typeof data.platformFee === 'number' ? data.platformFee : 5;
     
@@ -1302,6 +1965,9 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       patientAge: data.patientAge,
       patientPhone: data.patientPhone,
       patientAddress: data.patientAddress,
+      addressId: selectedAddress?.id || null,
+      patientLat: selectedAddress?.latitude ?? patientUser.latitude ?? null,
+      patientLng: selectedAddress?.longitude ?? patientUser.longitude ?? null,
       date: data.date,
       timeSlot: data.timeSlot,
       status: 'confirmed',
@@ -1365,17 +2031,23 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
     setNotifications(prev => [dispatchNotif, ...prev]);
 
-    fetch('/api/bookings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(newBooking),
-    })
-      .then(res => res.json())
+    api.createBooking(newBooking)
       .then(() => {
+        invalidateProviderVisitsCache();
         refreshData();
-        broadcastSyncEvent({ type: 'REFRESH_ALL' });
       })
-      .catch(err => console.error('Hostinger MySQL booking save error:', err));
+      .catch(err => {
+        console.error('Hostinger MySQL booking save error:', err);
+        const msg = err?.message || 'Database Connection Error / Service Unavailable';
+        if (isServiceUnavailableError(err)) {
+          setIsDbAvailable(false);
+          setDbError(msg);
+          showToast('Service Unavailable', 'Could not save booking to Hostinger MySQL.', 'error');
+        } else {
+          showToast('Booking Save Failed', msg, 'error');
+        }
+        setBookings(prev => prev.filter(b => b.id !== newId));
+      });
 
     return newBooking;
   };
@@ -1393,15 +2065,6 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       return b;
     }));
-
-    // Broadcast instantaneously across open tabs/windows
-    broadcastSyncEvent({
-      type: 'BOOKING_STATUS_CHANGED',
-      bookingId,
-      status,
-      vitals,
-      checklist
-    });
 
     const statusLabels: Record<BookingStatus, string> = {
       requested: 'Finding & Confirming Care Provider ⏳',
@@ -1453,17 +2116,26 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setNotifications(prev => [statusNotif, ...prev]);
 
     try {
-      await fetch(`/api/bookings/${bookingId}/status`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, vitalsRecorded: vitals, progressChecklist: checklist }),
+      await api.updateBookingStatus(bookingId, {
+        status,
+        vitalsRecorded: vitals,
+        progressChecklist: checklist,
       });
+      invalidateProviderVisitsCache();
       await refreshData();
-    } catch (err) {
+      showToast('Booking Updated', `Booking #${bookingId} is now ${statusLabels[status]}`, 'info');
+    } catch (err: any) {
       console.error('Hostinger MySQL status update error:', err);
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', 'Could not update booking status in MySQL.', 'error');
+      } else {
+        showToast('Status Update Failed', msg, 'error');
+        await refreshData();
+      }
     }
-
-    showToast('Booking Updated', `Booking #${bookingId} is now ${statusLabels[status]}`, 'info');
   };
 
   // 3. Cancel Booking inside MySQL transaction with UI reset & conflict handling
@@ -1474,28 +2146,46 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     lastCancelTimestampRef.current = Date.now();
 
     try {
-      const res = await fetch(`/api/bookings/${bookingId}/cancel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const trimmedReason = reason?.trim() || 'Cancelled by patient';
+      let data: any = {};
+      try {
+        data = await api.cancelVisit(bookingId, {
           visit_id: bookingId,
           bookingId,
           patient_id: patientUser?.id,
           patientId: patientUser?.id,
-          reason: reason || 'Cancelled by patient'
-        }),
-      });
+          patient_phone: patientUser?.phone,
+          patientPhone: patientUser?.phone,
+          reason: trimmedReason
+        });
+      } catch (err: any) {
+        if (err instanceof ApiError) {
+          const errData = err.data || {};
+          if (err.status === 503) {
+            const msg = errData.error || 'Database Connection Error / Service Unavailable';
+            setIsDbAvailable(false);
+            setDbError(msg);
+            throw new Error(msg);
+          }
+          if (errData.booking) {
+            setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, ...errData.booking } : b));
+          }
+          await refreshData();
+          const actualStatus = (errData.currentStatus || errData.status || errData.booking?.status || '').toLowerCase();
+          if (actualStatus === 'in_progress' || actualStatus === 'service_started') {
+            setFlowCurrentScreen(5);
+            setActiveTabState('orders');
+          }
+          throw new Error(errData.error || err.message || 'Unable to cancel this visit.');
+        }
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+        throw new Error('Database Connection Error / Service Unavailable');
+      }
 
-      const data = await res.json().catch(() => ({}));
-
-      if (!res.ok || data.success === false) {
-        // Edge case: e.g. paramedic verified OTP (in_progress) milliseconds before cancel arrived
+      if (data.success === false) {
         if (data.booking) {
-          setBookings(prev => {
-            const synced = prev.map(b => b.id === bookingId ? { ...b, ...data.booking } : b);
-            try { localStorage.setItem('carex_user_bookings', JSON.stringify(synced)); } catch {}
-            return synced;
-          });
+          setBookings(prev => prev.map(b => b.id === bookingId ? { ...b, ...data.booking } : b));
         }
         await refreshData();
         const actualStatus = (data.currentStatus || data.status || data.booking?.status || '').toLowerCase();
@@ -1508,47 +2198,43 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       const updatedBooking = data.booking || { id: bookingId, status: 'cancelled' as BookingStatus };
 
-      // Clear/invalidate active visit in state & localStorage immediately
-      setBookings(prev => {
-        const nextList = prev.map(b => {
+      // Clear/invalidate active visit in state immediately
+      setBookings(prev =>
+        prev.map(b => {
           if (b.id === bookingId) {
             return {
               ...b,
               ...updatedBooking,
               status: 'cancelled' as BookingStatus,
+              cancelReason: updatedBooking.cancelReason || trimmedReason,
               paymentStatus: (updatedBooking.paymentStatus || (b.paymentStatus === 'paid' ? 'refunded' : b.paymentStatus)) as Booking['paymentStatus'],
               cancelledBy: 'patient',
               cancelledAt: updatedBooking.cancelledAt || new Date().toISOString()
             };
           }
           return b;
-        });
-        try {
-          localStorage.setItem('carex_user_bookings', JSON.stringify(nextList));
-        } catch {}
-        return nextList;
-      });
+        })
+      );
 
       if (updatedBooking.providerId) {
         setProviders(prev => prev.map(p => p.id === updatedBooking.providerId ? { ...p, isAvailable: true } : p));
       }
 
-      // Reset main screen from Track Visit back to New Booking / Home view
-      try {
-        localStorage.setItem('carex_flow_screen', '1');
-      } catch {}
       setSelectedServiceForBooking(null);
       setSelectedServicesForBooking([]);
       setIsActiveBookingGuardModalOpen(false);
-      setFlowCurrentScreen(1);
-      setActiveTabState('home');
 
-      broadcastSyncEvent({
-        type: 'BOOKING_STATUS_CHANGED',
-        bookingId,
-        status: 'cancelled',
-      });
+      if (activeTab === 'orders') {
+        try { localStorage.setItem('carex_flow_screen', '4'); } catch {}
+        setFlowCurrentScreen(4);
+        setActiveTabState('orders');
+      } else {
+        try { localStorage.setItem('carex_flow_screen', '1'); } catch {}
+        setFlowCurrentScreen(1);
+        setActiveTabState('home');
+      }
 
+      invalidateProviderVisitsCache();
       await refreshData();
 
       showToast(
@@ -1570,6 +2256,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       return b;
     }));
+    invalidateProviderVisitsCache();
 
     showToast('Appointment Rescheduled', `Visit #${bookingId} moved to ${newDate} at ${newTimeSlot}. Specialist notified.`, 'success');
   };
@@ -1579,168 +2266,235 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const prov = providers.find(p => p.id === providerId);
     const nextState = !prov?.isAvailable;
 
-    setProviders(prev => prev.map(p => {
-      if (p.id === providerId) {
-        return { ...p, isAvailable: nextState };
-      }
-      return p;
-    }));
-
-    showToast(
-      nextState ? 'You are Online' : 'You are Offline', 
-      nextState ? 'Ready to accept incoming home visits' : 'Dispatches paused',
-      nextState ? 'success' : 'warning'
-    );
-
     try {
-      await fetch(`/api/providers/${providerId}/availability`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ isAvailable: nextState }),
-      });
+      await api.toggleProviderAvailability(providerId, nextState);
+      setProviders(prev => prev.map(p => (p.id === providerId ? { ...p, isAvailable: nextState } : p)));
+      showToast(
+        nextState ? 'You are Online' : 'You are Offline',
+        nextState ? 'Ready to accept incoming home visits' : 'Dispatches paused',
+        nextState ? 'success' : 'warning'
+      );
       await refreshData();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Hostinger MySQL provider update error:', err);
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', 'Database Connection Error / Service Unavailable', 'error');
+      } else {
+        showToast('Availability Update Failed', msg, 'error');
+      }
     }
   };
 
   // 6. Verify Provider Document
   const verifyProviderDocument = async (providerId: string, docId: string, status: 'verified' | 'rejected', reason?: string) => {
-    setProviders(prev => prev.map(p => {
-      if (p.id === providerId) {
-        const updatedDocs = p.documents.map(d => {
-          if (d.id === docId) {
-            return {
-              ...d,
-              status,
-              rejectionReason: reason || undefined
-            };
-          }
-          return d;
-        });
-        return { ...p, documents: updatedDocs };
-      }
-      return p;
-    }));
-
     try {
-      await fetch(`/api/provider-documents/${docId}/verify`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status, rejectionReason: reason }),
-      });
+      await api.verifyProviderDocument(docId, status, reason);
       await refreshData();
-    } catch (err) {
+      showToast(
+        status === 'verified' ? 'Document Approved' : 'Document Rejected',
+        `Credential marked as ${status.toUpperCase()} in Hostinger MySQL audit ledger.`,
+        status === 'verified' ? 'success' : 'error'
+      );
+    } catch (err: any) {
       console.error('MySQL doc verify error:', err);
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', 'Could not verify credential in MySQL.', 'error');
+      } else {
+        showToast('Verification Failed', msg, 'error');
+      }
     }
-
-    showToast(
-      status === 'verified' ? 'Document Approved' : 'Document Rejected',
-      `Credential marked as ${status.toUpperCase()} in Hostinger MySQL audit ledger.`,
-      status === 'verified' ? 'success' : 'error'
-    );
   };
 
   // 7. Update Service Pricing
   const updateServicePricing = async (serviceId: string, newPrice: number, baseLabel: string) => {
-    setServices(prev => prev.map(s => {
-      if (s.id === serviceId) {
-        return { ...s, price: newPrice, baseAmountLabel: baseLabel };
-      }
-      return s;
-    }));
-
     try {
-      await fetch(`/api/services/${serviceId}/pricing`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ price: newPrice, baseAmountLabel: baseLabel }),
-      });
-      await refreshData();
-    } catch (err) {
+      await api.updateServicePricing(serviceId, newPrice, baseLabel);
+      await refreshData(true);
+      showToast('Pricing Updated', `Service price updated to ₹${newPrice} in Hostinger MySQL database.`, 'success');
+    } catch (err: any) {
       console.error('MySQL pricing update error:', err);
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', 'Could not update pricing in MySQL.', 'error');
+      } else {
+        showToast('Pricing Update Failed', msg, 'error');
+      }
     }
-
-    showToast('Pricing Updated', `Service price updated to $${newPrice} in Hostinger MySQL database.`, 'success');
   };
 
   // 8. Add New Service
   const addNewService = async (service: Omit<ServiceItem, 'id'>) => {
     const newId = `srv-${Date.now().toString(36)}`;
     const fullService: ServiceItem = { ...service, id: newId };
-    setServices(prev => [fullService, ...prev]);
 
     try {
-      await fetch('/api/services', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(fullService),
-      });
-      await refreshData();
-    } catch (err) {
+      await api.createService(fullService);
+      await refreshData(true);
+      showToast('New Service Created', `"${service.name}" added to Hostinger MySQL catalog.`, 'success');
+    } catch (err: any) {
       console.error('MySQL insert service error:', err);
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', 'Could not save new service to MySQL.', 'error');
+      } else {
+        showToast('Create Service Failed', msg, 'error');
+      }
     }
-
-    showToast('New Service Created', `"${service.name}" added to Hostinger MySQL catalog.`, 'success');
   };
 
   // 9. Delete Service
   const deleteService = async (serviceId: string) => {
-    setServices(prev => prev.filter(s => s.id !== serviceId));
     try {
-      await fetch(`/api/services/${serviceId}`, { method: 'DELETE' });
-      await refreshData();
+      await api.deleteService(serviceId);
+      await refreshData(true);
       showToast('Service Removed', 'Service deleted from Hostinger MySQL catalog.', 'info');
-    } catch (err) {
+    } catch (err: any) {
       console.error('MySQL delete service error:', err);
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', 'Could not delete service from MySQL.', 'error');
+      } else {
+        showToast('Delete Failed', msg, 'error');
+      }
     }
   };
 
   // 10. Clean Database (Admin Reset)
   const resetDatabase = async () => {
     try {
-      const res = await fetch('/api/admin/clean-db', { method: 'POST' });
-      const data = await res.json();
-      await refreshData();
-      showToast('Database Cleaned', data.message || 'All records successfully cleared from the database.', 'success');
+      const data = await api.cleanOperationalDb();
+      if (data.success === false) {
+        showToast('Reset Blocked / Failed', data.error || 'Could not clear database.', 'error');
+        return;
+      }
+      await refreshData(true);
+      showToast('Database Cleaned', data.message || 'Operational records cleared from Hostinger MySQL.', 'success');
     } catch (err: any) {
       console.error('Database clean-db error:', err);
-      showToast('Reset Failed', 'Could not clear database. Try restarting your server.', 'error');
+      if (err instanceof ApiError && err.status !== 503) {
+        showToast('Reset Blocked / Failed', err.message || `HTTP ${err.status}: Could not clear database.`, 'error');
+        return;
+      }
+      setIsDbAvailable(false);
+      setDbError('Database Connection Error / Service Unavailable');
+      showToast('Service Unavailable', err?.message || 'Could not reach database reset endpoint.', 'error');
     }
   };
 
-  // Flow methods
+  // Flow methods (MySQL /api/cart synchronized)
+  const resolveActiveCartUserId = useCallback((): string | null => {
+    const uid = (patientUserRef.current?.id || '').trim();
+    if (!uid || uid === 'usr-patient-default' || uid === 'usr-default') {
+      return null;
+    }
+    return uid;
+  }, []);
+
   const addToCart = useCallback((service: FlowServiceItem) => {
+    const existed = cartItemsRef.current.some(item => item.service.id === service.id);
     setCartItems(prev => {
       const existing = prev.find(item => item.service.id === service.id);
       if (existing) {
-        showToast('Cart Updated', `${service.title} quantity increased.`, 'info');
         return prev.map(item => item.service.id === service.id ? { ...item, quantity: item.quantity + 1 } : item);
       }
-      showToast('Added to Cart', `${service.title} added to your visit.`, 'success');
       return [...prev, { service, quantity: 1 }];
     });
-  }, []);
+    if (existed) {
+      showToast('Cart Updated', `${service.title} quantity increased.`, 'info');
+    } else {
+      showToast('Added to Cart', `${service.title} added to your visit.`, 'success');
+    }
+
+    const uid = resolveActiveCartUserId();
+    if (uid) {
+      api.addCartItem({ userId: uid, serviceId: service.id, quantity: 1 }).catch((err) => {
+        console.warn('MySQL addCartItem sync error:', err);
+        fetchUserCart(uid);
+        if (isServiceUnavailableError(err)) {
+          setIsDbAvailable(false);
+          setDbError('Database Connection Error / Service Unavailable');
+          showToast('Cart Sync Failed', 'Could not save cart item to Hostinger MySQL.', 'error');
+        }
+      });
+    }
+  }, [resolveActiveCartUserId, fetchUserCart, showToast]);
 
   const updateCartQuantity = useCallback((serviceId: string, delta: number) => {
+    const currentItem = cartItemsRef.current.find(i => i.service.id === serviceId);
+    const nextQty = (currentItem?.quantity ?? 1) + delta;
+
     setCartItems(prev => prev.map(item => {
       if (item.service.id === serviceId) {
-        const nextQty = item.quantity + delta;
-        return nextQty > 0 ? { ...item, quantity: nextQty } : null;
+        const q = item.quantity + delta;
+        return q > 0 ? { ...item, quantity: q } : null;
       }
       return item;
     }).filter((i): i is FlowCartItem => i !== null));
-  }, []);
+
+    const uid = resolveActiveCartUserId();
+    if (uid) {
+      const req = nextQty <= 0
+        ? api.removeCartItem(serviceId, uid)
+        : api.updateCartItem(serviceId, { delta, userId: uid });
+      req.catch((err) => {
+        console.warn('MySQL updateCartQuantity sync error:', err);
+        fetchUserCart(uid);
+        if (isServiceUnavailableError(err)) {
+          setIsDbAvailable(false);
+          setDbError('Database Connection Error / Service Unavailable');
+          showToast('Cart Sync Failed', 'Could not update cart quantity in MySQL.', 'error');
+        }
+      });
+    }
+  }, [resolveActiveCartUserId, fetchUserCart, showToast]);
 
   const removeFromCart = useCallback((serviceId: string) => {
     setCartItems(prev => prev.filter(item => item.service.id !== serviceId));
     showToast('Removed', 'Service removed from cart.', 'info');
-  }, []);
 
-  const clearCart = useCallback(() => {
+    const uid = resolveActiveCartUserId();
+    if (uid) {
+      api.removeCartItem(serviceId, uid).catch((err) => {
+        console.warn('MySQL removeCartItem sync error:', err);
+        fetchUserCart(uid);
+        if (isServiceUnavailableError(err)) {
+          setIsDbAvailable(false);
+          setDbError('Database Connection Error / Service Unavailable');
+        }
+      });
+    }
+  }, [resolveActiveCartUserId, fetchUserCart, showToast]);
+
+  const clearCart = useCallback((silent?: boolean | unknown) => {
+    const isSilent = silent === true;
     setCartItems([]);
-    showToast('Cart Cleared', 'All services removed from cart.', 'info');
-  }, []);
+    if (!isSilent) {
+      showToast('Cart Cleared', 'All services removed from cart.', 'info');
+    }
+
+    const uid = resolveActiveCartUserId();
+    if (uid) {
+      api.clearCart(uid).catch((err) => {
+        console.warn('MySQL clearCart sync error:', err);
+        if (isServiceUnavailableError(err)) {
+          setIsDbAvailable(false);
+          setDbError('Database Connection Error / Service Unavailable');
+        }
+      });
+    }
+  }, [resolveActiveCartUserId, showToast]);
 
   const submitOrderFromCart = useCallback(async (paymentMethodChoice?: PaymentMethod, paymentDetails?: any, customMeta?: any): Promise<Booking | null> => {
     if (hasActiveBooking) {
@@ -1771,12 +2525,12 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const resolvedMethod = (paymentMethodChoice || 'upi') as PaymentMethod;
 
     const assignmentMode: 'AUTO' | 'MANUAL' = 
-      (customMeta?.careAssignmentMode === 'manual' || customMeta?.assignmentMode === 'MANUAL') 
+      (customMeta?.careAssignmentMode === 'manual' || customMeta?.assignmentMode === 'MANUAL' || customMeta?.assignment_mode === 'manual') 
         ? 'MANUAL' 
         : 'AUTO';
 
-    const selectedProviderId = assignmentMode === 'MANUAL' && customMeta?.selectedNurseId
-      ? customMeta.selectedNurseId
+    const selectedProviderId = assignmentMode === 'MANUAL' && (customMeta?.selectedNurseId || customMeta?.provider_id || customMeta?.selectedProviderId)
+      ? (customMeta?.selectedNurseId || customMeta?.provider_id || customMeta?.selectedProviderId)
       : undefined;
 
     // Never attach or reveal provider details client-side before backend dispatch + acceptance!
@@ -1788,15 +2542,21 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       category: (primaryService?.category || 'injections') as any,
       serviceType: 'Home Visit',
       patientName: customMeta?.patientName || patientUser.name || 'Patient User',
-      patientAge: customMeta?.patientAge || patientUser.age || 35,
-      patientGender: customMeta?.patientGender || patientUser.gender || 'Male',
-      patientPhone: patientUser.phone || '+91 98765 43210',
-      patientAddress: deliveryAddress || patientUser.address || 'B12 DLF Phase 3, Gurugram',
+      patientAge: customMeta?.patientAge || patientUser.age || 0,
+      patientGender: customMeta?.patientGender || patientUser.gender || '',
+      patientPhone: patientUser.phone || '',
+      patientAddress: deliveryAddress || patientUser.address || '',
+      addressId: selectedAddress?.id || null,
+      patientLat: selectedAddress?.latitude ?? patientUser.latitude ?? null,
+      patientLng: selectedAddress?.longitude ?? patientUser.longitude ?? null,
       date: new Date().toISOString().split('T')[0],
       timeSlot: 'Immediate (15-30 Mins)',
       status: 'requested' as BookingStatus,
       assignmentMode,
+      assignment_mode: assignmentMode === 'MANUAL' ? 'manual' : 'auto',
       selectedProviderId,
+      selected_provider_id: selectedProviderId,
+      provider_id: selectedProviderId,
       basePrice: subTotal,
       addons: [],
       platformFee: convenienceFee,
@@ -1805,6 +2565,11 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       paymentMethod: resolvedMethod,
       paymentStatus: (resolvedMethod === 'cash' ? 'pending' : 'paid') as 'pending' | 'paid',
       medicalNotes: customMeta?.medicalNotes || cartItems.map(c => `${c.service.title} (x${c.quantity})`).join(', '),
+      rxPrescriptionId: customMeta?.rxPrescriptionId || undefined,
+      prescriptionId: customMeta?.rxPrescriptionId || undefined,
+      rxFileUrl: customMeta?.rxFileUrl || undefined,
+      rxFileName: customMeta?.rxFileName || undefined,
+      rxUploaded: Boolean(customMeta?.rxUploaded || customMeta?.rxFileUrl),
       bookingItems: customMeta?.bookingItems || customMeta?.customBookingItems || cartItems.map((c, idx) => ({
         id: `item-${idx + 1}`,
         serviceId: c.service.id,
@@ -1829,51 +2594,58 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       startServiceOtp: null,
       otpCode: null,
       maskedCallEnabled: false,
-      statusMessage: 'Finding and confirming your care provider...'
+      statusMessage: assignmentMode === 'MANUAL'
+        ? 'Sending direct booking request to your chosen specialist...'
+        : 'Finding and confirming your care provider...'
     };
 
     try {
-      const res = await fetch('/api/bookings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(requestPayload),
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        if (res.status === 409 && errData.activeBooking) {
-          await refreshData();
-          showToast('Ongoing Visit Active', errData.error || 'Please complete or cancel your active booking first.', 'warning');
-          return null;
-        }
-        throw new Error(errData.error || 'Failed to create booking.');
-      }
-      const serverBooking = await res.json();
+      const serverBooking = await api.createBooking(requestPayload);
+      setIsDbAvailable(true);
+      setDbError(null);
       if (serverBooking && serverBooking.id) {
         createdBooking = serverBooking;
       }
     } catch (err: any) {
       console.warn('Booking API dispatch notice:', err);
+      if (err instanceof ApiError) {
+        if (err.status === 503) {
+          const msg = err.message || 'Database Connection Error / Service Unavailable';
+          setIsDbAvailable(false);
+          setDbError(msg);
+          showToast('Service Unavailable', msg, 'error');
+          return null;
+        }
+        if (err.status === 409 && err.data?.activeBooking) {
+          await refreshData();
+          showToast('Ongoing Visit Active', err.message || 'Please complete or cancel your active booking first.', 'warning');
+          return null;
+        }
+        showToast('Dispatch Notice', err.message || 'Failed to create booking.', 'error');
+        return null;
+      }
+      setIsDbAvailable(false);
+      setDbError('Database Connection Error / Service Unavailable');
       showToast('Dispatch Notice', err?.message || 'Could not reach server for dispatch.', 'error');
       return null;
     }
 
-    setBookings(prev => {
-      const updatedList = [createdBooking, ...prev.filter(b => b.id !== createdBooking.id)];
-      try {
-        localStorage.setItem('carex_user_bookings', JSON.stringify(updatedList));
-      } catch {}
-      return updatedList;
-    });
+    setBookings(prev => [createdBooking, ...prev.filter(b => b.id !== createdBooking.id)]);
 
     setFlowCurrentScreen(3);
-    clearCart();
+    clearCart(true);
+    if (customMeta?.rxPrescriptionId) {
+      refreshPatientMedicalRecords().catch(() => {});
+    }
     if (createdBooking.status === 'no_provider_available') {
       showToast('No Providers Available', 'All nearby specialists are currently busy. You can retry dispatch or cancel.', 'warning');
+    } else if (assignmentMode === 'MANUAL') {
+      showToast('Request Sent to Specialist', `Visit #${createdBooking.id} dispatched exclusively to your selected specialist.`, 'info');
     } else {
       showToast('Finding Care Provider', `Visit #${createdBooking.id} submitted. Confirming a verified specialist...`, 'info');
     }
     return createdBooking;
-  }, [hasActiveBooking, activeBooking, cartItems, deliveryAddress, patientUser, clearCart, refreshData, setFlowCurrentScreen, showToast]);
+  }, [hasActiveBooking, activeBooking, cartItems, deliveryAddress, selectedAddress, patientUser, clearCart, refreshData, refreshPatientMedicalRecords, setFlowCurrentScreen, showToast]);
 
   const acceptActiveBooking = useCallback(async (bookingId?: string, providerId?: string) => {
     const targetId = bookingId || activeBooking?.id;
@@ -1894,157 +2666,162 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const availableList = providers.filter(p => p.isAvailable !== false);
-    const resolvedProv = (providerId ? providers.find(p => p.id === providerId) : undefined) || 
+    const resolvedProv = (providerId ? providers.find(p => p.id === providerId) : undefined) ||
       (current?.providerId ? providers.find(p => p.id === current.providerId) : undefined) ||
-      availableList[0] || 
-      providers[0];
+      availableList[0];
+
+    if (!resolvedProv?.id) {
+      return null;
+    }
 
     try {
-      const res = await fetch(`/api/bookings/${targetId}/accept`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ providerId: resolvedProv?.id }),
-      });
-      if (res.ok) {
-        const updated = await res.json();
-        setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
-        setFlowCurrentScreen(4);
-        showToast('Specialist Confirmed!', `${updated.providerName || 'Care Specialist'} accepted your visit.`, 'success');
-        return updated;
-      }
+      const updated = await api.acceptBooking(targetId, resolvedProv.id);
+      setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
+      invalidateProviderVisitsCache();
+      setFlowCurrentScreen(4);
+      showToast('Specialist Confirmed!', `${updated.providerName || 'Care Specialist'} accepted your visit.`, 'success');
+      return updated;
     } catch (e) {
       console.warn('Accept booking error:', e);
+      if (isServiceUnavailableError(e)) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+        showToast('Service Unavailable', 'Database Connection Error / Service Unavailable', 'error');
+      }
     }
     return null;
-  }, [activeBooking, bookings, providers, setFlowCurrentScreen, showToast]);
+  }, [activeBooking, bookings, providers, setFlowCurrentScreen, showToast, invalidateProviderVisitsCache]);
 
   const startActiveBookingJourney = useCallback(async (bookingId?: string, etaMinutes: number = 18) => {
     const targetId = bookingId || activeBooking?.id;
     if (!targetId) return null;
     try {
-      const res = await fetch(`/api/bookings/${targetId}/enroute`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ etaMinutes }),
-      });
-      if (res.ok) {
-        const updated = await res.json();
-        setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
-        showToast('Specialist En Route', 'Care Specialist is traveling to patient doorstep.', 'info');
-        return updated;
-      }
+      const updated = await api.markBookingEnroute(targetId, etaMinutes);
+      setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
+      invalidateProviderVisitsCache();
+      showToast('Specialist En Route', 'Care Specialist is traveling to patient doorstep.', 'info');
+      return updated;
     } catch (e) {
       console.warn('En route error:', e);
+      if (isServiceUnavailableError(e)) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+        showToast('Service Unavailable', 'Database Connection Error / Service Unavailable', 'error');
+      }
     }
     return null;
-  }, [activeBooking, showToast]);
+  }, [activeBooking, showToast, invalidateProviderVisitsCache]);
 
   const markActiveBookingArrived = useCallback(async (bookingId?: string) => {
     const targetId = bookingId || activeBooking?.id;
     if (!targetId) return null;
     try {
-      const res = await fetch(`/api/bookings/${targetId}/arrived`, {
-        method: 'POST',
-      });
-      if (res.ok) {
-        const updated = await res.json();
-        setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
-        showToast('Specialist Arrived', 'Practitioner has arrived at doorstep. Ready for OTP.', 'info');
-        return updated;
-      }
+      const updated = await api.markBookingArrived(targetId);
+      setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
+      invalidateProviderVisitsCache();
+      showToast('Specialist Arrived', 'Practitioner has arrived at doorstep. Ready for OTP.', 'info');
+      return updated;
     } catch (e) {
       console.warn('Arrived error:', e);
+      if (isServiceUnavailableError(e)) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+        showToast('Service Unavailable', 'Database Connection Error / Service Unavailable', 'error');
+      }
     }
     return null;
-  }, [activeBooking, showToast]);
+  }, [activeBooking, showToast, invalidateProviderVisitsCache]);
 
   const verifyOtpAndStartService = useCallback(async (otp: string, bookingId?: string) => {
     const targetId = bookingId || activeBooking?.id;
     if (!targetId) return { success: false, error: 'No active booking found' };
     try {
-      const res = await fetch(`/api/bookings/${targetId}/start-service`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ otp }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
+      const data = await api.startBookingService(targetId, otp);
+      if (!data.success) {
         showToast('Invalid OTP', data.error || 'Please enter the 4-digit OTP shown on patient app.', 'error');
         return { success: false, error: data.error };
       }
       setBookings(prev => prev.map(b => b.id === targetId ? data.booking : b));
+      invalidateProviderVisitsCache();
       setFlowCurrentScreen(5);
       showToast('OTP Verified ✓', 'Bedside treatment unlocked and underway.', 'success');
       return { success: true, booking: data.booking };
     } catch (err: any) {
-      showToast('Verification Error', err.message || 'Failed to verify OTP', 'error');
-      return { success: false, error: err.message };
+      if (err instanceof ApiError && err.status !== 503) {
+        showToast('Invalid OTP', err.message || 'Please enter the 4-digit OTP shown on patient app.', 'error');
+        return { success: false, error: err.message };
+      }
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      setIsDbAvailable(false);
+      setDbError('Database Connection Error / Service Unavailable');
+      showToast('Service Unavailable', msg, 'error');
+      return { success: false, error: msg };
     }
-  }, [activeBooking, setFlowCurrentScreen, showToast]);
+  }, [activeBooking, setFlowCurrentScreen, showToast, invalidateProviderVisitsCache]);
 
   const updateBookingItemStatus = useCallback(async (itemId: string, status: 'Pending' | 'In Progress' | 'Completed', bookingId?: string) => {
     const targetId = bookingId || activeBooking?.id;
     if (!targetId) return;
     try {
-      const res = await fetch(`/api/bookings/${targetId}/items/${itemId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status }),
-      });
-      if (res.ok) {
-        const updated = await res.json();
-        setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
-      }
+      const updated = await api.updateBookingItemStatus(targetId, itemId, status);
+      setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
+      invalidateProviderVisitsCache();
     } catch (e) {
       console.warn('Update item error:', e);
+      if (isServiceUnavailableError(e)) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+      }
     }
-  }, [activeBooking]);
+  }, [activeBooking, invalidateProviderVisitsCache]);
 
   const completeBookingByProvider = useCallback(async (bookingId?: string) => {
     const targetId = bookingId || activeBooking?.id;
     if (!targetId) return null;
     try {
-      const res = await fetch(`/api/bookings/${targetId}/complete-provider`, {
-        method: 'POST',
-      });
-      if (res.ok) {
-        const updated = await res.json();
-        setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
-        if (updated.status === 'completed') {
-          showToast('Visit Fully Completed! 🎉', 'Both practitioner and patient confirmed.', 'success');
-        } else {
-          showToast('Completed by Provider', 'Awaiting patient confirmation to finalize visit.', 'info');
-        }
-        return updated;
+      const updated = await api.completeBookingByProvider(targetId);
+      setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
+      invalidateProviderVisitsCache();
+      if (updated.status === 'completed') {
+        showToast('Visit Fully Completed! 🎉', 'Both practitioner and patient confirmed.', 'success');
+      } else {
+        showToast('Completed by Provider', 'Awaiting patient confirmation to finalize visit.', 'info');
       }
+      return updated;
     } catch (e) {
       console.warn('Provider complete error:', e);
+      if (isServiceUnavailableError(e)) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+        showToast('Service Unavailable', 'Database Connection Error / Service Unavailable', 'error');
+      }
     }
     return null;
-  }, [activeBooking, showToast]);
+  }, [activeBooking, showToast, invalidateProviderVisitsCache]);
 
   const completeBookingByPatient = useCallback(async (bookingId?: string) => {
     const targetId = bookingId || activeBooking?.id;
     if (!targetId) return null;
     try {
-      const res = await fetch(`/api/bookings/${targetId}/complete-patient`, {
-        method: 'POST',
-      });
-      if (res.ok) {
-        const updated = await res.json();
-        setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
-        if (updated.status === 'completed') {
-          showToast('Visit Completed! 🎉', 'Both patient and care specialist have confirmed.', 'success');
-        } else {
-          showToast('Confirmed by Patient', 'Awaiting Care Specialist confirmation to finalize visit.', 'info');
-        }
-        return updated;
+      const updated = await api.completeBookingByPatient(targetId);
+      setBookings(prev => prev.map(b => b.id === targetId ? updated : b));
+      invalidateProviderVisitsCache();
+      if (updated.status === 'completed') {
+        showToast('Visit Completed! 🎉', 'Both patient and care specialist have confirmed.', 'success');
+      } else {
+        showToast('Confirmed by Patient', 'Awaiting Care Specialist confirmation to finalize visit.', 'info');
       }
+      return updated;
     } catch (e) {
       console.warn('Patient complete error:', e);
+      if (isServiceUnavailableError(e)) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+        showToast('Service Unavailable', 'Database Connection Error / Service Unavailable', 'error');
+      }
     }
     return null;
-  }, [activeBooking, showToast]);
+  }, [activeBooking, showToast, invalidateProviderVisitsCache]);
 
   const assignSpecialistToActiveBooking = useCallback(async (forcedProviderId?: any) => {
     if (!activeBooking?.id) return;
@@ -2068,14 +2845,11 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!nextProvId) {
       const availableList = providers.filter(p => p.isAvailable !== false);
       if (activeBooking.status === 'provider_cancelled') {
-        const alt = availableList.find(p => p.id !== activeBooking.providerId) || 
-                    providers.find(p => p.id !== activeBooking.providerId) || 
-                    availableList[0] || 
-                    providers[0];
+        const alt = availableList.find(p => p.id !== activeBooking.providerId) || availableList[0];
         nextProvId = alt?.id;
       } else {
         const preferred = activeBooking.providerId ? providers.find(p => p.id === activeBooking.providerId) : undefined;
-        nextProvId = preferred?.id || availableList[0]?.id || providers[0]?.id;
+        nextProvId = preferred?.id || availableList[0]?.id;
       }
     }
 
@@ -2088,28 +2862,30 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const targetId = bookingId || activeBooking?.id;
     if (!targetId) return null;
     try {
-      const res = await fetch(`/api/bookings/${targetId}/provider-cancel`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: reason || 'Specialist emergency / unavailable' }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setBookings(prev => prev.map(b => b.id === targetId ? data.booking : b));
-        showToast('Specialist Unavailable', 'Care specialist cancelled. Re-assigning nearest practitioner...', 'warning');
-        return data.booking;
-      }
+      const data = await api.providerCancelBooking(targetId, reason || 'Specialist emergency / unavailable');
+      setBookings(prev => prev.map(b => b.id === targetId ? data.booking : b));
+      invalidateProviderVisitsCache();
+      showToast('Specialist Unavailable', 'Care specialist cancelled. Re-assigning nearest practitioner...', 'warning');
+      return data.booking;
     } catch (e) {
       console.warn('Provider cancel error:', e);
     }
     return null;
-  }, [activeBooking, showToast]);
+  }, [activeBooking, showToast, invalidateProviderVisitsCache]);
 
   const startActiveBookingService = useCallback(async () => {
     if (!activeBooking?.id) return;
-    const otp = activeBooking.startServiceOtp || activeBooking.otpCode || '8716';
+    const otp =
+      activeBooking.start_otp ||
+      activeBooking.visit_otp ||
+      activeBooking.startServiceOtp ||
+      activeBooking.otpCode;
+    if (!otp) {
+      showToast('OTP Unavailable', 'Visit verification OTP is not available for this status.', 'warning');
+      return;
+    }
     await verifyOtpAndStartService(otp, activeBooking.id);
-  }, [activeBooking, verifyOtpAndStartService]);
+  }, [activeBooking, verifyOtpAndStartService, showToast]);
 
   const completeAllActiveBookingServices = useCallback(async () => {
     if (!activeBooking?.id) return;
@@ -2117,42 +2893,53 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [activeBooking, completeBookingByPatient]);
 
   const resetBookingFlow = useCallback(() => {
-    setCartItems([]);
+    clearCart(true);
     setFlowCurrentScreen(1);
     setActiveTabState('home');
     showToast('Flow Ready', 'Ready for new visit.', 'info');
-  }, [setFlowCurrentScreen, showToast]);
+  }, [clearCart, setFlowCurrentScreen, showToast]);
 
   // Dual-Mode Provider Assignment & 20-Second Request Lifecycle Functions
-  const fetchEligibleProviders = useCallback(async (serviceIds?: string[], patientLat?: number, patientLng?: number, bookingId?: string) => {
+  const fetchEligibleProviders = useCallback(async (
+    serviceIds?: string[],
+    patientLat?: number,
+    patientLng?: number,
+    bookingId?: string,
+    mode: 'choose' | 'auto' = 'choose'
+  ) => {
+    const sIds = serviceIds && serviceIds.length > 0
+      ? serviceIds
+      : cartItems.map(c => c.service.id).filter(Boolean);
+    const resolvedLat = typeof patientLat === 'number'
+      ? patientLat
+      : (selectedAddress?.latitude ?? patientUser.latitude ?? undefined);
+    const resolvedLng = typeof patientLng === 'number'
+      ? patientLng
+      : (selectedAddress?.longitude ?? patientUser.longitude ?? undefined);
     try {
-      const sIds = serviceIds && serviceIds.length > 0 
-        ? serviceIds.join(',') 
-        : cartItems.map(c => c.service.id).join(',');
-      const lat = patientLat || 28.4850;
-      const lng = patientLng || 77.0900;
-      const bookingParam = bookingId ? `&bookingId=${encodeURIComponent(bookingId)}` : '';
-      const url = `/api/v1/providers/eligible?serviceIds=${encodeURIComponent(sIds)}&patientLat=${lat}&patientLng=${lng}${bookingParam}&_t=${Date.now()}`;
-      const res = await fetch(url, { cache: 'no-store' });
-      if (res.ok) {
-        const data = await res.json();
-        return Array.isArray(data) ? data : [];
-      }
-    } catch (err) {
-      console.warn('Failed to fetch eligible providers:', err);
+      const data = await api.getEligibleProviders({
+        serviceIds: sIds,
+        patientLat: resolvedLat,
+        patientLng: resolvedLng,
+        bookingId,
+        patientId: patientUser?.id || undefined,
+        mode,
+      });
+      setIsDbAvailable(true);
+      setDbError(null);
+      return Array.isArray(data) ? data : [];
+    } catch (err: any) {
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      setIsDbAvailable(false);
+      setDbError(msg);
+      throw new Error(msg);
     }
-    return [];
-  }, [cartItems]);
+  }, [cartItems, selectedAddress?.latitude, selectedAddress?.longitude, patientUser?.id, patientUser?.latitude, patientUser?.longitude]);
 
   const sendBookingRequestToProvider = useCallback(async (bookingId: string, providerId: string) => {
     try {
-      const res = await fetch(`/api/v1/bookings/${bookingId}/request-provider`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ providerId })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success) {
+      const data = await api.requestProviderForBooking(bookingId, providerId);
+      if (data?.success) {
         // Keep provider redacted on the patient's activeBooking record until acceptance!
         setBookings(prev => prev.map(b => b.id === bookingId ? { 
           ...b, 
@@ -2162,96 +2949,100 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           maskedCallEnabled: false,
           statusMessage: data.message || 'Finding and confirming your care provider...'
         } : b));
+        invalidateProviderVisitsCache();
         showToast('Request Sent (20s Timer)', 'Request dispatched to provider. Waiting for confirmation...', 'info');
         return data;
-      } else {
-        showToast('Provider Unavailable', data.error || 'Selected provider is no longer available.', 'warning');
-        return data;
       }
-    } catch (err) {
+      showToast('Provider Unavailable', data?.error || 'Selected provider is no longer available.', 'warning');
+      return data;
+    } catch (err: any) {
       console.warn('Failed to send booking request:', err);
+      if (err instanceof ApiError && err.status !== 503) {
+        showToast('Provider Unavailable', err.message || 'Selected provider is no longer available.', 'warning');
+        return err.data || null;
+      }
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      setIsDbAvailable(false);
+      setDbError(msg);
+      showToast('Service Unavailable', msg, 'error');
     }
     return null;
-  }, [showToast]);
+  }, [showToast, invalidateProviderVisitsCache]);
 
   const checkBookingRequestStatus = useCallback(async (bookingId: string) => {
     try {
-      const res = await fetch(`/api/v1/bookings/${bookingId}/request-status?_t=${Date.now()}`, { cache: 'no-store' });
-      if (res.ok) {
-        return await res.json();
-      }
+      return await api.getBookingRequestStatus(bookingId);
     } catch (err) {
       console.warn('Failed to check request status:', err);
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+      }
     }
     return { status: 'NONE', remainingSeconds: 0 };
   }, []);
 
   const respondToBookingRequest = useCallback(async (requestId: string, action: 'ACCEPT' | 'DECLINE', providerId?: string) => {
     try {
-      const res = await fetch(`/api/v1/booking-requests/${requestId}/respond`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, providerId })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        if (action === 'ACCEPT') {
-          showToast('Visit Request Accepted', 'Care Specialist confirmed and ready for dispatch.', 'success');
-          refreshData();
-        } else {
-          showToast('Visit Request Declined', 'Request automatically rerouted to next eligible specialist.', 'info');
-          refreshData();
-        }
-        return data;
+      const data = await api.respondToBookingRequest(requestId, action, providerId);
+      invalidateProviderVisitsCache(providerId);
+      if (action === 'ACCEPT') {
+        showToast('Visit Request Accepted', 'Care Specialist confirmed and ready for dispatch.', 'success');
       } else {
-        showToast('Response Error', data.error || 'Failed to respond to request.', 'error');
-        return data;
+        showToast('Visit Request Declined', 'Request automatically rerouted to next eligible specialist.', 'info');
       }
-    } catch (err) {
+      refreshData();
+      return data;
+    } catch (err: any) {
       console.warn('Failed to respond to request:', err);
-      return { error: 'Network failure' };
+      if (err instanceof ApiError && err.status !== 503) {
+        showToast('Response Error', err.message || 'Failed to respond to request.', 'error');
+        return err.data || { error: err.message };
+      }
+      const msg = err?.message || 'Database Connection Error / Service Unavailable';
+      setIsDbAvailable(false);
+      setDbError('Database Connection Error / Service Unavailable');
+      showToast('Service Unavailable', msg, 'error');
+      return { error: msg };
     }
-  }, [showToast, refreshData]);
+  }, [showToast, refreshData, invalidateProviderVisitsCache]);
 
   const switchToAutoAssign = useCallback(async (bookingId: string) => {
     try {
-      const res = await fetch(`/api/v1/bookings/${bookingId}/switch-to-auto`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setBookings(prev => prev.map(b => b.id === bookingId ? (
-          data.booking ? data.booking : {
-            ...b,
-            assignmentMode: 'AUTO',
-            status: (data.status || 'requested') as BookingStatus,
-            providerId: null,
-            providerName: null,
-            maskedCallEnabled: false,
-            statusMessage: data.message || 'Finding and confirming your care provider...'
-          }
-        ) : b));
-        showToast('Auto-Dispatch Started', data.message || 'Finding and confirming your care provider...', 'info');
-        return data;
-      }
+      const data = await api.switchBookingToAuto(bookingId);
+      setBookings(prev => prev.map(b => b.id === bookingId ? (
+        data.booking ? data.booking : {
+          ...b,
+          assignmentMode: 'AUTO',
+          status: (data.status || 'requested') as BookingStatus,
+          providerId: null,
+          providerName: null,
+          maskedCallEnabled: false,
+          statusMessage: data.message || 'Finding and confirming your care provider...'
+        }
+      ) : b));
+      invalidateProviderVisitsCache();
+      showToast('Auto-Dispatch Started', data.message || 'Finding and confirming your care provider...', 'info');
+      return data;
     } catch (err) {
       console.warn('Failed to switch to auto-assign:', err);
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+        showToast('Service Unavailable', 'Database Connection Error / Service Unavailable', 'error');
+      }
     }
     return null;
-  }, [showToast]);
+  }, [showToast, invalidateProviderVisitsCache]);
 
   const retryBookingDispatch = useCallback(async (bookingId: string) => {
     try {
-      const res = await fetch(`/api/v1/bookings/${bookingId}/retry-dispatch`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success) {
+      const data = await api.retryBookingDispatch(bookingId);
+      if (data?.success) {
         if (data.booking) {
           setBookings(prev => prev.map(b => b.id === bookingId ? data.booking : b));
         }
+        invalidateProviderVisitsCache();
         showToast(
           data.status === 'no_provider_available' ? 'No Providers Available' : 'Retrying Dispatch',
           data.message || 'Searching for available verified specialists...',
@@ -2259,20 +3050,27 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
         return data;
       }
-    } catch (err) {
+    } catch (err: any) {
       console.warn('Failed to retry dispatch:', err);
+      if (isServiceUnavailableError(err)) {
+        const msg = err?.message || 'Database Connection Error / Service Unavailable';
+        setIsDbAvailable(false);
+        setDbError(msg);
+        showToast('Service Unavailable', msg, 'error');
+      }
     }
     return null;
-  }, [showToast]);
+  }, [showToast, invalidateProviderVisitsCache]);
 
   const fetchIncomingRequestsForProvider = useCallback(async (providerId: string) => {
     try {
-      const res = await fetch(`/api/v1/providers/${providerId}/incoming-requests?_t=${Date.now()}`, { cache: 'no-store' });
-      if (res.ok) {
-        return await res.json();
-      }
+      return await api.getProviderIncomingRequests(providerId);
     } catch (err) {
       console.warn('Failed to fetch incoming requests:', err);
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+      }
     }
     return [];
   }, []);
@@ -2298,10 +3096,18 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         toggleServiceInBooking,
         clearBookingServices,
         isLoadingDb,
+        isDbAvailable,
+        dbError,
+        clearDbError,
         dbStats,
         refreshData,
         refreshSingleBooking,
+        fetchProviderVisits,
+        getCachedProviderVisits,
+        invalidateProviderVisitsCache,
+        fetchVisitDetail,
         submitProviderReview,
+        submitVisitReview,
         startBookingWithService,
         createBooking,
         updateBookingStatus,
@@ -2313,6 +3119,9 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         addNewService,
         deleteService,
         resetDatabase,
+        patientVitals,
+        isLoadingMedicalRecords,
+        refreshPatientMedicalRecords,
         updatePatientProfile,
         addPatientPrescription,
         updateProviderProfile,
@@ -2379,7 +3188,9 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         respondToBookingRequest,
         switchToAutoAssign,
         retryBookingDispatch,
-        fetchIncomingRequestsForProvider
+        fetchIncomingRequestsForProvider,
+        isRealtimeConnected,
+        subscribeRealtimeEvent
       }}
     >
       {children}
