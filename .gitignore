@@ -1,6 +1,7 @@
 node_modules/
 build/
 dist/
+dist-server/
 frontend/dist/
 backend/.venv/
 __pycache__/

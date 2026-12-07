@@ -1,11 +1,23 @@
 import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export const PROJECT_ROOT = path.resolve(__dirname, '..');
+function findProjectRoot(startDir: string): string {
+  let dir = startDir;
+  while (dir !== path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, 'package.json'))) {
+      return dir;
+    }
+    dir = path.dirname(dir);
+  }
+  return path.resolve(__dirname, '..');
+}
+
+export const PROJECT_ROOT = findProjectRoot(__dirname);
 export const BACKEND_DIR = path.join(PROJECT_ROOT, 'backend');
 
 // Load backend/.env then project root .env (existing OS env vars take precedence)
