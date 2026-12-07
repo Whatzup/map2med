@@ -95,7 +95,6 @@ export class RealtimeEventClient {
 
   private buildWsUrl(): string {
     const p = this.params!;
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const qs = new URLSearchParams();
     qs.set('role', p.role);
     if (p.userId) qs.set('userId', p.userId);
@@ -103,6 +102,17 @@ export class RealtimeEventClient {
     if (p.bookingIds && p.bookingIds.length > 0) {
       qs.set('bookingIds', p.bookingIds.join(','));
     }
+
+    const rawApiBase = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+    if (rawApiBase.startsWith('http://') || rawApiBase.startsWith('https://')) {
+      const apiUrl = new URL(rawApiBase);
+      const wsProto = apiUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+      const basePath = apiUrl.pathname.replace(/\/+$/, '');
+      const apiPrefix = basePath.endsWith('/api') ? basePath : `${basePath}/api`;
+      return `${wsProto}//${apiUrl.host}${apiPrefix}/ws/events?${qs.toString()}`;
+    }
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${window.location.host}/api/ws/events?${qs.toString()}`;
   }
 

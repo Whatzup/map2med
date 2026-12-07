@@ -30,7 +30,7 @@ import type {
 } from '../types/admin';
 
 const rawBase = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
-const API_ROOT = rawBase.endsWith('/v1') ? rawBase.slice(0, -3) : rawBase;
+export const API_ROOT = rawBase.endsWith('/v1') ? rawBase.slice(0, -3) : rawBase;
 
 export class ApiError extends Error {
   status: number;

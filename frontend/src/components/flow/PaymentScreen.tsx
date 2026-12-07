@@ -14,6 +14,7 @@ import {
   Wallet
 } from 'lucide-react';
 import { HeaderBar } from './HeaderBar';
+import { API_ROOT } from '../../api/client';
 import { PaymentMethod } from '../../types/carex';
 import { FlowCartItem } from '../../types/flowTypes';
 
@@ -104,7 +105,7 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
 
     try {
       const amountPaise = Math.round((totalAmount || subTotal + convenienceFee || 500) * 100);
-      const orderRes = await fetch('/api/payments/create-order', {
+      const orderRes = await fetch(`${API_ROOT}/payments/create-order`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -128,7 +129,7 @@ export const PaymentScreen: React.FC<PaymentScreenProps> = ({
       const paymentId = orderData.sandboxPaymentId || `pay_sbx_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
       const signature = orderData.sandboxSignature || `sig_${Math.random().toString(36).substring(2)}_${Date.now()}`;
 
-      const verifyRes = await fetch('/api/payments/verify', {
+      const verifyRes = await fetch(`${API_ROOT}/payments/verify`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
