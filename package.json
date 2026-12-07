@@ -8,25 +8,40 @@
     "node": ">=20.19.0"
   },
   "scripts": {
-    "dev": "python3 backend/dev_runner.py",
+    "dev": "tsx server.ts",
     "build": "vite build frontend && node -e \"const fs = require('fs'); fs.cpSync('frontend/dist', 'dist', {recursive: true});\"",
-    "start": "python3 backend/dev_runner.py --prod",
+    "start": "node server.ts --prod",
     "clean": "rm -rf frontend/dist dist",
-    "lint": "./node_modules/.bin/tsc -p frontend/tsconfig.json --noEmit"
+    "lint": "./node_modules/.bin/tsc -p frontend/tsconfig.json --noEmit && ./node_modules/.bin/tsc --noEmit --target es2022 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --skipLibCheck server.ts"
   },
   "dependencies": {
     "@capacitor/core": "^8.5.3",
     "@tailwindcss/vite": "^4.3.3",
+    "@types/bcryptjs": "^2.4.6",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/multer": "^2.3.0",
+    "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.1.1",
+    "bcryptjs": "^3.0.3",
     "canvas-confetti": "^1.9.4",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
     "firebase": "^12.19.0",
+    "jsonwebtoken": "^9.0.3",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",
+    "multer": "^2.5.0",
+    "mysql2": "^3.26.1",
     "qrcode": "^1.5.4",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "tsx": "^4.23.15",
     "vite": "^8.3.0",
-    "vite-plugin-pwa": "^2.0.0"
+    "vite-plugin-pwa": "^2.0.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@capacitor/android": "^8.5.3",

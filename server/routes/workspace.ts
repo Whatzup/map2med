@@ -1,0 +1,538 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import express from 'express';
+import type { Request, Response } from 'express';
+import multer from 'multer';
+
+import { BACKEND_DIR, NO_STORE_HEADERS } from '../config.ts';
+import { queryOne, withConnection } from '../db.ts';
+import { strParam, strQuery } from '../algorithms.ts';
+import * as catalogService from '../services/catalogService.ts';
+import { NotFoundError } from '../services/catalogService.ts';
+
+const router = express.Router();
+
+const UPLOAD_DIR = path.resolve(BACKEND_DIR, 'uploads', 'prescriptions');
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+const ALLOWED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.pdf']);
+const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_FILE_SIZE_BYTES },
+});
+
+function setNoStore(res: Response): void {
+  for (const [k, v] of Object.entries(NO_STORE_HEADERS)) {
+    res.setHeader(k, v);
+  }
+}
+
+function sendDbUnavailable(res: Response, err: unknown) {
+  setNoStore(res);
+  return res.status(503).json({
+    success: false,
+    error: 'Database Connection Error / Service Unavailable',
+    detail: err instanceof Error ? err.message : String(err),
+  });
+}
+
+function bodyObj(req: Request): Record<string, any> {
+  return req.body && typeof req.body === 'object' ? req.body : {};
+}
+
+router.get('/api/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'Map2Medic Node.js Backend',
+    timestamp: new Date().toISOString(),
+  });
+});
+
+router.get('/api/v1/health', (_req, res) => {
+  res.json({
+    status: 'online',
+    service: 'Map2Medic API',
+    version: '2.0.0',
+  });
+});
+
+router.get('/api/db-status', async (_req, res) => {
+  try {
+    const row = await withConnection((conn) => queryOne(conn, 'SELECT 1 AS ok;'));
+    const isOk = Boolean(row && Number(row.ok) === 1);
+    setNoStore(res);
+    return res.status(isOk ? 200 : 503).json({
+      isDbAvailable: isOk,
+      engine: 'Node.js Express + Hostinger MySQL (/server)',
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    setNoStore(res);
+    return res.status(503).json({
+      isDbAvailable: false,
+      error: 'Database Connection Error / Service Unavailable',
+      detail: err instanceof Error ? err.message : String(err),
+      timestamp: new Date().toISOString(),
+    });
+  }
+});
+
+router.post('/api/admin/clean-db', async (_req, res) => {
+  const envMode = (process.env.ENVIRONMENT || process.env.NODE_ENV || '').trim().toLowerCase();
+  const allowProdClean = (process.env.ALLOW_ADMIN_DB_CLEAN || '').trim().toLowerCase() === 'true';
+  if (envMode === 'production' && !allowProdClean) {
+    setNoStore(res);
+    return res.status(403).json({
+      success: false,
+      error: 'Database reset is disabled in production.',
+    });
+  }
+  try {
+    const result = await catalogService.cleanOperationalDatabase();
+    setNoStore(res);
+    return res.status(200).json(result);
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.get('/api/config', async (_req, res) => {
+  try {
+    const cfg = await catalogService.getAppConfig();
+    setNoStore(res);
+    return res.status(200).json(cfg);
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.put('/api/config', async (req, res) => {
+  const payload = bodyObj(req);
+  const key = payload.key;
+  if (!key) {
+    setNoStore(res);
+    return res.status(400).json({ success: false, error: 'Config key required' });
+  }
+  try {
+    const result = await catalogService.updateAppConfig(String(key), payload.value);
+    setNoStore(res);
+    return res.status(200).json(result);
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.get('/api/cart', async (req, res) => {
+  const userId = strQuery(req.query.userId, 'usr-1793031809995-fb3ed');
+  try {
+    const items = await catalogService.getCart(userId);
+    setNoStore(res);
+    return res.status(200).json(items);
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+async function handleAddCartItem(req: Request, res: Response) {
+  const payload = bodyObj(req);
+  try {
+    const item = await catalogService.addCartItem(payload);
+    setNoStore(res);
+    return res.status(201).json(item);
+  } catch (err) {
+    if (err instanceof Error && err.name === 'ValidationError') {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    if (err instanceof Error && /required|invalid/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    return sendDbUnavailable(res, err);
+  }
+}
+
+router.post('/api/cart', handleAddCartItem);
+router.post('/api/cart/items', handleAddCartItem);
+
+router.patch('/api/cart/items/:itemId', async (req, res) => {
+  const itemId = strParam(req.params.itemId);
+  const payload = bodyObj(req);
+  const queryUserId = strQuery(req.query.userId);
+  const delta = payload.delta;
+  const quantity = payload.quantity;
+  const resolvedUserId = String(payload.userId || payload.user_id || queryUserId || '').trim() || null;
+
+  try {
+    const updated = await catalogService.updateCartItemQuantity(itemId, {
+      delta: delta !== undefined && delta !== null ? Number.parseInt(String(delta), 10) : null,
+      quantity:
+        quantity !== undefined && quantity !== null ? Number.parseInt(String(quantity), 10) : null,
+      userId: resolvedUserId,
+    });
+    setNoStore(res);
+    return res.status(200).json(updated);
+  } catch (err) {
+    if (err instanceof NotFoundError) {
+      setNoStore(res);
+      return res.status(404).json({ success: false, error: err.message });
+    }
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.delete('/api/cart/items/:itemId', async (req, res) => {
+  const itemId = strParam(req.params.itemId);
+  const userId = strQuery(req.query.userId) || null;
+  try {
+    const result = await catalogService.removeCartItem(itemId, userId);
+    setNoStore(res);
+    return res.status(200).json(result);
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.delete('/api/cart', async (req, res) => {
+  const userId = strQuery(req.query.userId, 'usr-1793031809995-fb3ed');
+  try {
+    const result = await catalogService.clearCart(userId);
+    setNoStore(res);
+    return res.status(200).json(result);
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.get('/api/geocode/ip', async (_req, res) => {
+  const result = await catalogService.ipGeocode();
+  setNoStore(res);
+  return res.status(result.success ? 200 : 502).json(result);
+});
+
+router.get('/api/providers/:providerId/reviews', async (req, res) => {
+  const providerId = strParam(req.params.providerId);
+  try {
+    const reviews = await catalogService.getReviewsForProvider(providerId);
+    return res.json({ success: true, reviews });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.post('/api/reviews', async (req, res) => {
+  const payload = bodyObj(req);
+  try {
+    const review = await catalogService.createReview(payload);
+    setNoStore(res);
+    return res.status(201).json({ success: true, review });
+  } catch (err) {
+    if (err instanceof Error && /required|invalid|rating/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.get('/api/patients/:patientId/prescriptions', async (req, res) => {
+  const patientId = strParam(req.params.patientId);
+  try {
+    const prescriptions = await catalogService.getPrescriptions(patientId);
+    setNoStore(res);
+    return res.status(200).json({ success: true, prescriptions });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.post('/api/patients/:patientId/prescriptions', async (req, res) => {
+  const patientId = strParam(req.params.patientId);
+  const payload = bodyObj(req);
+  try {
+    const prescription = await catalogService.createPrescription({ ...payload, patientId });
+    setNoStore(res);
+    return res.status(201).json({ success: true, prescription });
+  } catch (err) {
+    if (err instanceof Error && /required|invalid/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.post('/api/prescriptions', async (req, res) => {
+  const payload = bodyObj(req);
+  try {
+    const prescription = await catalogService.createPrescription(payload);
+    setNoStore(res);
+    return res.status(201).json({ success: true, prescription });
+  } catch (err) {
+    if (err instanceof Error && /required|invalid/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.post('/api/prescriptions/upload', upload.single('file'), async (req, res) => {
+  try {
+    const file = req.file;
+    if (!file) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: 'Prescription file is required.' });
+    }
+    const origName = file.originalname || 'prescription.pdf';
+    const ext = path.extname(origName).toLowerCase();
+    if (!ALLOWED_EXTENSIONS.has(ext)) {
+      setNoStore(res);
+      return res.status(400).json({
+        success: false,
+        error: `Invalid file type. Allowed: ${Array.from(ALLOWED_EXTENSIONS).sort().join(', ')}`,
+      });
+    }
+    if (file.buffer.length > MAX_FILE_SIZE_BYTES) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: 'File size exceeds 10 MB limit.' });
+    }
+
+    const baseStem = path.basename(origName, ext).replace(/[^\w\-.]/g, '_').slice(0, 40) || 'rx';
+    const savedFilename = `${crypto.randomBytes(6).toString('hex')}_${baseStem}${ext}`;
+    const targetPath = path.resolve(UPLOAD_DIR, savedFilename);
+    if (!targetPath.startsWith(UPLOAD_DIR + path.sep)) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: 'Invalid upload file path.' });
+    }
+    await fs.promises.writeFile(targetPath, file.buffer);
+
+    const fileUrl = `/uploads/prescriptions/${savedFilename}`;
+    const formBody = bodyObj(req);
+    const payload = {
+      patientId: formBody.patientId || null,
+      bookingId: formBody.bookingId || null,
+      medicationName: formBody.medicationName || 'Verified Prescription Document',
+      doctor: formBody.doctor || 'Attending Physician',
+      instructions: formBody.instructions || '',
+      fileUrl,
+      fileName: origName,
+    };
+    const prescription = await catalogService.createPrescription(payload);
+    setNoStore(res);
+    return res.status(201).json({
+      success: true,
+      prescription,
+      fileUrl,
+      fileName: origName,
+    });
+  } catch (err) {
+    if (err instanceof Error && /required|invalid/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.get('/api/patients/:patientId/vitals', async (req, res) => {
+  const patientId = strParam(req.params.patientId);
+  try {
+    const vitals = await catalogService.getVitalsHistory(patientId);
+    setNoStore(res);
+    return res.status(200).json({ success: true, vitals });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.get('/api/vitals', async (req, res) => {
+  const patientId = strQuery(req.query.patient_id) || strQuery(req.query.patientId);
+  if (!patientId) {
+    setNoStore(res);
+    return res.status(400).json({ success: false, error: 'patient_id query parameter is required.' });
+  }
+  try {
+    const vitals = await catalogService.getVitalsHistory(patientId);
+    setNoStore(res);
+    return res.status(200).json({ success: true, vitals });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.post('/api/vitals', async (req, res) => {
+  const payload = bodyObj(req);
+  try {
+    const vitals = await catalogService.recordVitals(payload);
+    setNoStore(res);
+    return res.status(201).json({ success: true, vitals });
+  } catch (err) {
+    if (err instanceof Error && /required|invalid/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.get('/api/providers/:providerId/schedules', async (req, res) => {
+  const providerId = strParam(req.params.providerId);
+  try {
+    const schedules = await catalogService.getSchedules(providerId);
+    return res.json({ success: true, schedules });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.post('/api/schedules', async (req, res) => {
+  const payload = bodyObj(req);
+  try {
+    const schedule = await catalogService.updateSchedule(payload);
+    return res.json({ success: true, schedule });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.get('/api/providers/:providerId/payouts', async (req, res) => {
+  const providerId = strParam(req.params.providerId);
+  try {
+    const payouts = await catalogService.getPayouts(providerId);
+    return res.json({ success: true, payouts });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.post('/api/payouts', async (req, res) => {
+  const payload = bodyObj(req);
+  try {
+    const payout = await catalogService.createPayout(payload);
+    setNoStore(res);
+    return res.status(201).json({ success: true, payout });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.get('/api/bookings/:bookingId/messages', async (req, res) => {
+  const bookingId = strParam(req.params.bookingId);
+  try {
+    const messages = await catalogService.getMessages(bookingId);
+    return res.json({ success: true, messages });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.post('/api/messages', async (req, res) => {
+  const payload = bodyObj(req);
+  try {
+    const message = await catalogService.sendMessage(payload);
+    setNoStore(res);
+    return res.status(201).json({ success: true, message });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.get('/api/users/:userId/notifications', async (req, res) => {
+  const userId = strParam(req.params.userId);
+  try {
+    const notifications = await catalogService.getNotifications(userId);
+    setNoStore(res);
+    return res.status(200).json({ success: true, notifications });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.post('/api/notifications', async (req, res) => {
+  const payload = bodyObj(req);
+  try {
+    const notification = await catalogService.createNotification(payload);
+    setNoStore(res);
+    return res.status(201).json({ success: true, notification });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.patch('/api/notifications/:notifId/read', async (req, res) => {
+  const notifId = strParam(req.params.notifId);
+  try {
+    const notification = await catalogService.markNotificationRead(notifId);
+    return res.json({ success: true, notification });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.patch('/api/users/:userId/notifications/read-all', async (req, res) => {
+  const userId = strParam(req.params.userId);
+  try {
+    const result = await catalogService.markAllNotificationsRead(userId);
+    return res.json(result);
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+router.delete('/api/users/:userId/notifications', async (req, res) => {
+  const userId = strParam(req.params.userId);
+  try {
+    const result = await catalogService.clearNotifications(userId);
+    return res.json(result);
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+async function handlePostAppFeedback(req: Request, res: Response) {
+  const payload = bodyObj(req);
+  try {
+    const feedback = await catalogService.submitAppFeedback(payload);
+    setNoStore(res);
+    return res.status(201).json({ success: true, feedback });
+  } catch (err) {
+    if (err instanceof NotFoundError) {
+      setNoStore(res);
+      return res.status(404).json({ success: false, error: err.message });
+    }
+    if (err instanceof Error && /required|invalid|rating|role/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    return sendDbUnavailable(res, err);
+  }
+}
+
+router.post('/api/feedback/app', handlePostAppFeedback);
+router.post('/api/v1/feedback/app', handlePostAppFeedback);
+
+async function handleGetAdminAppFeedback(req: Request, res: Response) {
+  const role = strQuery(req.query.role) || null;
+  const rawRating = strQuery(req.query.rating);
+  const rating = rawRating ? Number.parseInt(rawRating, 10) : null;
+  try {
+    const data = await catalogService.listAdminAppFeedback(role, Number.isNaN(rating as number) ? null : rating);
+    setNoStore(res);
+    return res.status(200).json({ success: true, ...data });
+  } catch (err) {
+    if (err instanceof Error && /invalid|rating|role/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    return sendDbUnavailable(res, err);
+  }
+}
+
+router.get('/api/admin/feedback/app', handleGetAdminAppFeedback);
+router.get('/api/v1/admin/feedback/app', handleGetAdminAppFeedback);
+
+export default router;

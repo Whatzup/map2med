@@ -1,0 +1,233 @@
+import mysql from 'mysql2/promise';
+import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
+import { MYSQL_CONFIG } from './config.ts';
+
+export type DbRow = Record<string, any>;
+export type DbConnection = PoolConnection;
+
+const pool: Pool = mysql.createPool({
+  host: MYSQL_CONFIG.host,
+  port: MYSQL_CONFIG.port,
+  user: MYSQL_CONFIG.user,
+  password: MYSQL_CONFIG.password,
+  database: MYSQL_CONFIG.database,
+  charset: 'utf8mb4',
+  waitForConnections: true,
+  connectionLimit: 20,
+  maxIdle: 10,
+  idleTimeout: 60000,
+  enableKeepAlive: true,
+  keepAliveInitialDelay: 10000,
+  connectTimeout: 6000,
+});
+
+const DISCONNECT_CODES = new Set([
+  'PROTOCOL_CONNECTION_LOST',
+  'ECONNRESET',
+  'EPIPE',
+  'ETIMEDOUT',
+  'ECONNREFUSED',
+  'ER_CLIENT_INTERACTION_TIMEOUT',
+]);
+
+const DISCONNECT_ERRNOS = new Set([2006, 2013, 2055, 4031]);
+
+export function isMysqlDisconnectError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const anyErr = err as { code?: unknown; errno?: unknown; message?: unknown };
+  if (typeof anyErr.code === 'string' && DISCONNECT_CODES.has(anyErr.code)) {
+    return true;
+  }
+  if (typeof anyErr.errno === 'number' && DISCONNECT_ERRNOS.has(anyErr.errno)) {
+    return true;
+  }
+  const msg = String(anyErr.message || '').toLowerCase();
+  return (
+    msg.includes('gone away') ||
+    msg.includes('lost connection') ||
+    msg.includes('connection lost') ||
+    msg.includes('connection reset') ||
+    msg.includes('broken pipe') ||
+    msg.includes('closed state')
+  );
+}
+
+function sanitizeParams(params: unknown[] = []): unknown[] {
+  return params.map((v) => (v === undefined ? null : v));
+}
+
+export async function queryAll(
+  conn: PoolConnection,
+  sql: string,
+  params: unknown[] = []
+): Promise<DbRow[]> {
+  const [rows] = await conn.query<RowDataPacket[]>(sql, sanitizeParams(params));
+  return Array.isArray(rows) ? rows : [];
+}
+
+export async function queryOne(
+  conn: PoolConnection,
+  sql: string,
+  params: unknown[] = []
+): Promise<DbRow | null> {
+  const rows = await queryAll(conn, sql, params);
+  return rows.length > 0 ? rows[0] : null;
+}
+
+export async function executeStmt(
+  conn: PoolConnection,
+  sql: string,
+  params: unknown[] = []
+): Promise<number> {
+  const [result] = await conn.query<ResultSetHeader>(sql, sanitizeParams(params));
+  return result?.affectedRows ?? 0;
+}
+
+export async function withConnection<T>(
+  fn: (conn: PoolConnection) => Promise<T>
+): Promise<T> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let conn: PoolConnection | null = null;
+    try {
+      conn = await pool.getConnection();
+      return await fn(conn);
+    } catch (err) {
+      if (attempt === 0 && isMysqlDisconnectError(err)) {
+        if (conn) {
+          try {
+            conn.destroy();
+          } catch {
+            // ignore
+          }
+          conn = null;
+        }
+        continue;
+      }
+      throw err;
+    } finally {
+      if (conn) {
+        try {
+          conn.release();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  throw new Error('Failed to acquire MySQL connection.');
+}
+
+export async function withTransaction<T>(
+  fn: (conn: PoolConnection) => Promise<T>
+): Promise<T> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let conn: PoolConnection | null = null;
+    let inTx = false;
+    try {
+      conn = await pool.getConnection();
+      await conn.beginTransaction();
+      inTx = true;
+      const result = await fn(conn);
+      await conn.commit();
+      inTx = false;
+      return result;
+    } catch (err) {
+      if (conn && inTx) {
+        try {
+          await conn.rollback();
+        } catch {
+          // ignore rollback error on broken socket
+        }
+      }
+      if (attempt === 0 && isMysqlDisconnectError(err)) {
+        if (conn) {
+          try {
+            conn.destroy();
+          } catch {
+            // ignore
+          }
+          conn = null;
+        }
+        continue;
+      }
+      throw err;
+    } finally {
+      if (conn) {
+        try {
+          conn.release();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+  throw new Error('Failed to complete MySQL transaction.');
+}
+
+export async function warmUpPool(minConnections = 2): Promise<number> {
+  const conns: PoolConnection[] = [];
+  let opened = 0;
+  for (let i = 0; i < minConnections; i++) {
+    try {
+      const c = await pool.getConnection();
+      await c.ping();
+      conns.push(c);
+      opened += 1;
+    } catch {
+      break;
+    }
+  }
+  for (const c of conns) {
+    try {
+      c.release();
+    } catch {
+      // ignore
+    }
+  }
+  return opened;
+}
+
+export async function closePool(): Promise<void> {
+  await pool.end();
+}
+
+export function safeJsonParse(val: unknown): any {
+  if (val === null || val === undefined) return null;
+  if (typeof val !== 'string' && !Buffer.isBuffer(val)) return val;
+  try {
+    return JSON.parse(String(val));
+  } catch {
+    return null;
+  }
+}
+
+export function safeIsoUtc(val: unknown): string | null {
+  if (val === null || val === undefined || val === '') return null;
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return null;
+    return val.toISOString();
+  }
+  const s = String(val).trim();
+  return s || null;
+}
+
+export function safeDateStr(val: unknown, fallbackVal: unknown = null): string {
+  for (const cand of [val, fallbackVal]) {
+    if (!cand) continue;
+    if (cand instanceof Date) {
+      if (!Number.isNaN(cand.getTime())) {
+        return cand.toISOString().slice(0, 10);
+      }
+      continue;
+    }
+    const s = String(cand).trim();
+    if (s.length >= 10) return s.slice(0, 10);
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function num(val: unknown, fallback = 0): number {
+  if (val === null || val === undefined || val === '') return fallback;
+  const parsed = Number(val);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
