@@ -32,6 +32,7 @@ import * as dispatchService from './server/services/dispatchService.ts';
 const PORT = Number.parseInt(String(process.env.PORT || '3000'), 10) || 3000;
 const IS_PROD =
   process.argv.includes('--prod') ||
+  process.env.MAP2MEDIC_PROD === '1' ||
   String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
 
 const app = express();
