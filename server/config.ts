@@ -3,8 +3,19 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+function resolveCurrentDir(): string {
+  if (typeof __dirname !== 'undefined') {
+    return __dirname;
+  }
+  try {
+    if (import.meta.url) {
+      return path.dirname(fileURLToPath(import.meta.url));
+    }
+  } catch {
+    // ignore
+  }
+  return process.cwd();
+}
 
 function findProjectRoot(startDir: string): string {
   let dir = startDir;
@@ -14,10 +25,10 @@ function findProjectRoot(startDir: string): string {
     }
     dir = path.dirname(dir);
   }
-  return path.resolve(__dirname, '..');
+  return process.cwd();
 }
 
-export const PROJECT_ROOT = findProjectRoot(__dirname);
+export const PROJECT_ROOT = findProjectRoot(resolveCurrentDir());
 export const BACKEND_DIR = path.join(PROJECT_ROOT, 'backend');
 
 // Load backend/.env then project root .env (existing OS env vars take precedence)

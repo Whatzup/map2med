@@ -174,62 +174,7 @@ function isAdminPath(reqPath: string): boolean {
   );
 }
 
-async function setupFrontendServing(): Promise<void> {
-  if (!IS_PROD) {
-    try {
-      const { createServer: createViteServer } = await import('vite');
-      const vite = await createViteServer({
-        configFile: path.join(PROJECT_ROOT, 'frontend', 'vite.config.ts'),
-        server: {
-          middlewareMode: true,
-          hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
-          watch: process.env.DISABLE_HMR === 'true' ? null : {},
-        },
-        appType: 'custom',
-      });
-
-      app.use(vite.middlewares);
-
-      app.use(async (req: Request, res: Response, next: NextFunction) => {
-        if (req.method !== 'GET' && req.method !== 'HEAD') {
-          next();
-          return;
-        }
-        const reqPath = req.path || '/';
-        if (reqPath.startsWith('/api') || reqPath.startsWith('/uploads')) {
-          next();
-          return;
-        }
-        const ext = path.extname(reqPath);
-        if (ext && ext !== '.html') {
-          next();
-          return;
-        }
-
-        try {
-          const htmlFile = isAdminPath(reqPath) ? 'admin.html' : 'index.html';
-          const templatePath = path.join(PROJECT_ROOT, 'frontend', htmlFile);
-          const rawHtml = await fs.promises.readFile(templatePath, 'utf-8');
-          const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
-          res
-            .status(200)
-            .set({
-              'Content-Type': 'text/html; charset=utf-8',
-              'Cache-Control': 'no-cache, no-store, must-revalidate',
-            })
-            .end(transformed);
-        } catch (err) {
-          vite.ssrFixStacktrace(err as Error);
-          next(err);
-        }
-      });
-
-      return;
-    } catch (err) {
-      console.warn('Vite dev middleware unavailable, falling back to static bundle:', err);
-    }
-  }
-
+function setupProductionStaticServing(): void {
   const distDir = resolveDistDir();
   app.use(
     express.static(distDir, {
@@ -280,10 +225,68 @@ async function setupFrontendServing(): Promise<void> {
   });
 }
 
+async function setupViteDevServing(): Promise<void> {
+  try {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      configFile: path.join(PROJECT_ROOT, 'frontend', 'vite.config.ts'),
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+        watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      },
+      appType: 'custom',
+    });
+
+    app.use(vite.middlewares);
+
+    app.use(async (req: Request, res: Response, next: NextFunction) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        next();
+        return;
+      }
+      const reqPath = req.path || '/';
+      if (reqPath.startsWith('/api') || reqPath.startsWith('/uploads')) {
+        next();
+        return;
+      }
+      const ext = path.extname(reqPath);
+      if (ext && ext !== '.html') {
+        next();
+        return;
+      }
+
+      try {
+        const htmlFile = isAdminPath(reqPath) ? 'admin.html' : 'index.html';
+        const templatePath = path.join(PROJECT_ROOT, 'frontend', htmlFile);
+        const rawHtml = await fs.promises.readFile(templatePath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        res
+          .status(200)
+          .set({
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+          })
+          .end(transformed);
+      } catch (err) {
+        vite.ssrFixStacktrace(err as Error);
+        next(err);
+      }
+    });
+  } catch (err) {
+    console.warn('Vite dev middleware unavailable, falling back to static bundle:', err);
+    setupProductionStaticServing();
+  }
+}
+
 let dispatchTimer: NodeJS.Timeout | null = null;
 
 async function startServer(): Promise<void> {
-  await setupFrontendServing();
+  if (IS_PROD) {
+    setupProductionStaticServing();
+  } else {
+    await setupViteDevServing();
+  }
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(
