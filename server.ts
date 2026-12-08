@@ -3,6 +3,7 @@ import './server/config.ts';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
@@ -25,6 +26,7 @@ import teleconsultRouter from './server/routes/teleconsult.ts';
 import workspaceRouter from './server/routes/workspace.ts';
 import { HttpError } from './server/services/adminAuth.ts';
 import { ensureAdminSchema } from './server/services/adminSchema.ts';
+import { ensureAuthSchema } from './server/services/authSchema.ts';
 import { BookingDispatchError } from './server/services/bookingService.ts';
 import { NotFoundError } from './server/services/catalogService.ts';
 import * as dispatchService from './server/services/dispatchService.ts';
@@ -63,12 +65,47 @@ app.use(
   })
 );
 
+app.use(cookieParser());
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 const uploadsRoot = path.join(BACKEND_DIR, 'uploads');
 fs.mkdirSync(path.join(uploadsRoot, 'prescriptions'), { recursive: true });
 app.use('/uploads', express.static(uploadsRoot));
+
+app.get('/downloads/Map2Medic_Kanban_Tasks.xlsx', (_req: Request, res: Response) => {
+  const candidates = [
+    path.join(PROJECT_ROOT, 'frontend', 'public', 'downloads', 'Map2Medic_Kanban_Tasks.xlsx'),
+    path.join(PROJECT_ROOT, 'Map2Medic_Kanban_Tasks.xlsx'),
+    path.join(PROJECT_ROOT, 'dist', 'downloads', 'Map2Medic_Kanban_Tasks.xlsx'),
+  ];
+  const filePath = candidates.find((p) => fs.existsSync(p));
+  if (!filePath) {
+    res.status(404).json({ success: false, error: 'Workbook file not found' });
+    return;
+  }
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+  res.setHeader('Cache-Control', 'no-cache');
+  res.download(filePath, 'Map2Medic_Kanban_Tasks.xlsx');
+});
+
+app.get('/downloads/Map2Medic_Kanban_Tasks_Latest.csv', (_req: Request, res: Response) => {
+  const candidates = [
+    path.join(PROJECT_ROOT, 'frontend', 'public', 'downloads', 'Map2Medic_Kanban_Tasks_Latest.csv'),
+    path.join(PROJECT_ROOT, 'dist', 'downloads', 'Map2Medic_Kanban_Tasks_Latest.csv'),
+  ];
+  const filePath = candidates.find((p) => fs.existsSync(p));
+  if (!filePath) {
+    res.status(404).json({ success: false, error: 'CSV file not found' });
+    return;
+  }
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.download(filePath, 'Map2Medic_Kanban_Tasks_Latest.csv');
+});
 
 // Mount API routes
 app.use('/api/admin', adminRouter);
@@ -188,6 +225,12 @@ function setupProductionStaticServing(): void {
           lower.endsWith('manifest.webmanifest')
         ) {
           res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+        } else if (
+          filePath.includes(`${path.sep}assets${path.sep}generated${path.sep}`) ||
+          filePath.includes(`${path.sep}assets${path.sep}services${path.sep}`) ||
+          filePath.includes(`${path.sep}assets${path.sep}ui${path.sep}`)
+        ) {
+          res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
         } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
           res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
         }
@@ -227,16 +270,62 @@ function setupProductionStaticServing(): void {
 
 async function setupViteDevServing(): Promise<void> {
   try {
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       configFile: path.join(PROJECT_ROOT, 'frontend', 'vite.config.ts'),
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
-        watch: process.env.DISABLE_HMR === 'true' ? null : {},
+        allowedHosts: true,
+        hmr: hmrDisabled ? false : true,
+        ws: hmrDisabled ? false : { server: httpServer },
+        watch: hmrDisabled ? null : {},
       },
       appType: 'custom',
     });
+
+    if (hmrDisabled) {
+      app.get('/@vite/client', (_req, res) => {
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.end(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style && style.parentNode) {
+    style.parentNode.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    accept() {}, prune() {}, dispose() {}, decline() {}, invalidate() {},
+    on() {}, off() {}, send() {}, data: {}
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+      });
+    }
 
     app.use(vite.middlewares);
 
@@ -298,10 +387,10 @@ async function startServer(): Promise<void> {
   warmUpPool(2)
     .then(async (warmed) => {
       console.log(`Hostinger MySQL pool ready (${warmed} warm connections).`);
-      await ensureAdminSchema();
+      await Promise.all([ensureAdminSchema(), ensureAuthSchema()]);
     })
     .catch((err) => {
-      console.warn('Database warmup / admin schema notice:', err);
+      console.warn('Database warmup / auth & admin schema notice:', err);
     });
 
   realtimeManager.startHeartbeat();

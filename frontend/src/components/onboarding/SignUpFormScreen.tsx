@@ -1,5 +1,16 @@
 import React, { useState } from 'react';
-import { ChevronLeft, User, Phone, Mail, Lock, MapPin, Award, FileText, CheckCircle } from 'lucide-react';
+import {
+  ChevronLeft,
+  User,
+  Phone,
+  Mail,
+  Lock,
+  MapPin,
+  Award,
+  FileText,
+  CheckCircle,
+  AlertCircle,
+} from 'lucide-react';
 import { useCareX } from '../../context/CareXContext';
 import { UserRole, ProviderSpecialty } from '../../types/carex';
 
@@ -14,7 +25,7 @@ export const SignUpFormScreen: React.FC<SignUpFormScreenProps> = ({
   onBackToRoleSelection,
   onSignUpComplete,
 }) => {
-  const { updatePatientProfile, updateProviderProfile } = useCareX();
+  const { signupWithCredentials } = useCareX();
 
   // Patient Form State
   const [patientName, setPatientName] = useState('');
@@ -35,40 +46,65 @@ export const SignUpFormScreen: React.FC<SignUpFormScreenProps> = ({
   const [nurseExperience] = useState('3-5 Years');
   const [nurseCity, setNurseCity] = useState('');
 
+  const [whatsappOptIn, setWhatsappOptIn] = useState(true);
+  const [formError, setFormError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
   const isNurse = selectedRole === 'provider';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsLoading(true);
+    setFormError(null);
 
+    const activePassword = isNurse ? nursePassword : patientPassword;
+    if (!activePassword || activePassword.length < 8) {
+      setFormError('Password must be at least 8 characters long.');
+      return;
+    }
+
+    if (isNurse && !nurseRegistrationNo.trim()) {
+      setFormError('Nursing Council Registration / License Number is required.');
+      return;
+    }
+
+    setIsLoading(true);
     try {
-      if (!isNurse) {
-        await updatePatientProfile({
-          name: patientName.trim() || 'Patient',
-          email: patientEmail.trim(),
-          phone: patientPhone.trim(),
-          address: patientAddress.trim(),
-          gender: patientGender,
-          dateOfBirth: patientDob,
-        });
-      } else {
-        const pId = 'prov-nurse-new';
-        await updateProviderProfile(pId, {
-          name: nurseName.trim() || 'Care Specialist RN',
-          phone: nursePhone.trim(),
-          email: nurseEmail.trim(),
-          title: nurseQualification,
-          currentLocationName: nurseCity.trim() || 'Delhi NCR',
-          experienceYears: nurseExperience ? parseInt(nurseExperience, 10) || 4 : 4,
-        });
+      const payload = !isNurse
+        ? {
+            fullName: patientName.trim(),
+            email: patientEmail.trim() || undefined,
+            phone: patientPhone.trim() || undefined,
+            password: patientPassword,
+            role: 'patient' as const,
+            address: patientAddress.trim() || undefined,
+            gender: patientGender,
+            dateOfBirth: patientDob || undefined,
+            whatsappOptIn,
+          }
+        : {
+            fullName: nurseName.trim(),
+            email: nurseEmail.trim() || undefined,
+            phone: nursePhone.trim() || undefined,
+            password: nursePassword,
+            role: 'provider' as const,
+            licenseNumber: nurseRegistrationNo.trim(),
+            title: nurseQualification,
+            profession: nurseQualification,
+            address: nurseCity.trim() || 'Delhi NCR',
+            currentLocationName: nurseCity.trim() || 'Delhi NCR',
+            experienceYears: nurseExperience ? parseInt(nurseExperience, 10) || 4 : 4,
+            whatsappOptIn,
+          };
+
+      const result = await signupWithCredentials(payload);
+      if (!result.success) {
+        setFormError(result.error || 'Could not create account. Please verify your details.');
+        return;
       }
 
-      onSignUpComplete(selectedRole);
-    } catch (err) {
-      console.error('Sign up error:', err);
-      onSignUpComplete(selectedRole);
+      onSignUpComplete(result.role || selectedRole);
+    } catch (err: any) {
+      setFormError(err?.message || 'Unable to register account right now.');
     } finally {
       setIsLoading(false);
     }
@@ -103,6 +139,13 @@ export const SignUpFormScreen: React.FC<SignUpFormScreenProps> = ({
                 : 'Sign up to book nurses & paramedics to your doorstep'}
             </p>
           </div>
+
+          {formError && (
+            <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{formError}</span>
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} className="space-y-3.5">
             {!isNurse ? (
@@ -161,9 +204,10 @@ export const SignUpFormScreen: React.FC<SignUpFormScreenProps> = ({
                     <input
                       type="password"
                       required
+                      minLength={8}
                       value={patientPassword}
                       onChange={(e) => setPatientPassword(e.target.value)}
-                      placeholder="At least 6 characters"
+                      placeholder="At least 8 characters"
                       className="w-full min-h-[44px] bg-slate-50 border border-slate-200 text-slate-900 placeholder-slate-400 rounded-xl pl-10 pr-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600 font-medium"
                     />
                   </div>
@@ -265,9 +309,10 @@ export const SignUpFormScreen: React.FC<SignUpFormScreenProps> = ({
                     <input
                       type="password"
                       required
+                      minLength={8}
                       value={nursePassword}
                       onChange={(e) => setNursePassword(e.target.value)}
-                      placeholder="At least 6 characters"
+                      placeholder="At least 8 characters"
                       className="w-full min-h-[44px] bg-slate-50 border border-slate-200 text-slate-900 placeholder-slate-400 rounded-xl pl-10 pr-3.5 py-2.5 text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600 font-medium"
                     />
                   </div>
@@ -326,10 +371,20 @@ export const SignUpFormScreen: React.FC<SignUpFormScreenProps> = ({
               </>
             )}
 
+            <label className="flex items-center gap-2 pt-1 cursor-pointer text-xs text-slate-600 font-medium select-none">
+              <input
+                type="checkbox"
+                checked={whatsappOptIn}
+                onChange={(e) => setWhatsappOptIn(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-[#084d3e] focus:ring-[#084d3e] accent-[#084d3e] cursor-pointer"
+              />
+              <span>Receive WhatsApp OTPs &amp; booking status alerts</span>
+            </label>
+
             <button
               type="submit"
               disabled={isLoading}
-              className="w-full min-h-[46px] py-3 bg-[#084d3e] hover:bg-[#063f33] active:scale-[0.98] text-white font-bold text-sm rounded-xl shadow-sm transition-all cursor-pointer flex items-center justify-center gap-2 mt-2"
+              className="w-full min-h-[46px] py-3 bg-[#084d3e] hover:bg-[#063f33] active:scale-[0.98] text-white font-bold text-sm rounded-xl shadow-sm transition-all cursor-pointer flex items-center justify-center gap-2 mt-2 disabled:opacity-60"
             >
               {isLoading ? (
                 <span>Creating Account...</span>

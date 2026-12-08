@@ -1,4 +1,5 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import type { NextFunction, Request, Response } from 'express';
 
 import { NO_STORE_HEADERS } from '../config.ts';
@@ -10,16 +11,43 @@ import {
   enable2faForAdmin,
   getBootstrapStatus,
   loginAdminCredentials,
+  requestAdminEmailOtp,
   requireAdminAuth,
   requireAdminRole,
   requirePermission,
   setup2faForAdmin,
   verifyAdmin2faChallenge,
+  verifyAdminEmailOtp,
 } from '../services/adminAuth.ts';
 import type { AdminRequest } from '../services/adminAuth.ts';
 import * as adminService from '../services/adminService.ts';
+import { attachAuthCookie, clearAuthCookie } from '../utils/authHelpers.ts';
 
 const router = express.Router();
+
+const adminAuthLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { xForwardedForHeader: false },
+  message: {
+    success: false,
+    error: 'Too many administrator authentication attempts. Please wait 15 minutes.',
+  },
+});
+
+const adminOtpLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { xForwardedForHeader: false },
+  message: {
+    success: false,
+    error: 'Too many administrator OTP requests. Please wait 10 minutes.',
+  },
+});
 
 function setNoStore(res: Response): void {
   for (const [k, v] of Object.entries(NO_STORE_HEADERS)) {
@@ -50,7 +78,7 @@ function asyncHandler(
 }
 
 // ---------------------------------------------------------------------------
-// Admin Auth, First-Run Bootstrap & TOTP 2FA
+// Admin Auth, First-Run Bootstrap, Email OTP & TOTP 2FA
 // ---------------------------------------------------------------------------
 
 router.get(
@@ -64,6 +92,7 @@ router.get(
 
 router.post(
   '/auth/bootstrap',
+  adminAuthLimiter,
   asyncHandler(async (req, res) => {
     const payload = bodyObj(req);
     const result = await bootstrapFirstAdmin({
@@ -75,6 +104,9 @@ router.post(
       ipAddress: req.ip || 'unknown',
       userAgent: String(req.headers['user-agent'] || ''),
     });
+    if (result.accessToken) {
+      attachAuthCookie(req, res, String(result.accessToken));
+    }
     setNoStore(res);
     return res.status(201).json(result);
   })
@@ -82,6 +114,7 @@ router.post(
 
 router.post(
   '/auth/login',
+  adminAuthLimiter,
   asyncHandler(async (req, res) => {
     const payload = bodyObj(req);
     const result = await loginAdminCredentials({
@@ -90,6 +123,39 @@ router.post(
       ipAddress: req.ip || 'unknown',
       userAgent: String(req.headers['user-agent'] || ''),
     });
+    if (result.accessToken) {
+      attachAuthCookie(req, res, String(result.accessToken));
+    }
+    setNoStore(res);
+    return res.status(200).json(result);
+  })
+);
+
+router.post(
+  '/auth/otp/request',
+  adminOtpLimiter,
+  asyncHandler(async (req, res) => {
+    const payload = bodyObj(req);
+    const result = await requestAdminEmailOtp(String(payload.email || payload.identifier || ''));
+    setNoStore(res);
+    return res.status(200).json(result);
+  })
+);
+
+router.post(
+  '/auth/otp/verify',
+  adminAuthLimiter,
+  asyncHandler(async (req, res) => {
+    const payload = bodyObj(req);
+    const result = await verifyAdminEmailOtp({
+      email: String(payload.email || payload.identifier || ''),
+      code: String(payload.code || ''),
+      ipAddress: req.ip || 'unknown',
+      userAgent: String(req.headers['user-agent'] || ''),
+    });
+    if (result.accessToken) {
+      attachAuthCookie(req, res, String(result.accessToken));
+    }
     setNoStore(res);
     return res.status(200).json(result);
   })
@@ -97,6 +163,7 @@ router.post(
 
 router.post(
   '/auth/2fa/verify',
+  adminAuthLimiter,
   asyncHandler(async (req, res) => {
     const payload = bodyObj(req);
     const result = await verifyAdmin2faChallenge({
@@ -105,10 +172,19 @@ router.post(
       ipAddress: req.ip || 'unknown',
       userAgent: String(req.headers['user-agent'] || ''),
     });
+    if (result.accessToken) {
+      attachAuthCookie(req, res, String(result.accessToken));
+    }
     setNoStore(res);
     return res.status(200).json(result);
   })
 );
+
+router.post('/auth/logout', (req, res) => {
+  clearAuthCookie(req, res);
+  setNoStore(res);
+  return res.status(200).json({ success: true, message: 'Admin session closed.' });
+});
 
 router.get(
   '/auth/me',

@@ -18,7 +18,8 @@ import {
 import { calculateAgeFromDob, getDisplayAge } from '../lib/dateUtils';
 import { ActiveBookingGuardModal } from '../components/modals/ActiveBookingGuardModal';
 import { FlowCartItem, FlowServiceItem, FlowSpecialist, ScreenId } from '../types/flowTypes';
-import { api, ApiError, isServiceUnavailableError } from '../api/client';
+import { api, ApiError, isServiceUnavailableError, setAuthToken, type AuthCapabilities } from '../api/client';
+import { auth as firebaseAuth } from '../lib/firebase';
 import { RealtimeEvent, RealtimeEventClient } from '../services/realtimeClient';
 
 const EMPTY_PATIENT: PatientUser = {
@@ -217,8 +218,53 @@ interface CareXContextType {
   requestProviderPayout: (providerId: string, amount: number) => Promise<void>;
   uploadProviderCredential: (providerId: string, docType: string, fileName: string) => Promise<void>;
 
-  // OTP Login to Profile
-  loginWithOtp: (identifier: string, role: UserRole, code?: string) => Promise<boolean>;
+  // Authentication & Multi-Channel Session Methods
+  authCapabilities: AuthCapabilities | null;
+  loginWithOtp: (
+    identifier: string,
+    role: UserRole,
+    code?: string,
+    channel?: 'email' | 'whatsapp' | 'sms'
+  ) => Promise<boolean>;
+  loginWithPassword: (
+    identifier: string,
+    password: string
+  ) => Promise<{ success: boolean; role?: UserRole; error?: string }>;
+  requestLoginOtp: (
+    identifier: string,
+    channel?: 'email' | 'whatsapp' | 'sms'
+  ) => Promise<{
+    success: boolean;
+    channel?: 'email' | 'whatsapp' | 'sms';
+    mode?: 'server_otp' | 'firebase_client';
+    identifier?: string;
+    message?: string;
+    error?: string;
+  }>;
+  loginWithFirebaseIdToken: (
+    idToken: string,
+    role?: UserRole
+  ) => Promise<{ success: boolean; role?: UserRole; error?: string }>;
+  signupWithCredentials: (
+    payload: Record<string, any>
+  ) => Promise<{ success: boolean; role?: UserRole; user?: any; provider?: any; error?: string }>;
+  forgotPasswordOtp: (
+    identifier: string,
+    channel?: 'email' | 'whatsapp' | 'sms'
+  ) => Promise<{
+    success: boolean;
+    channel?: 'email' | 'whatsapp' | 'sms';
+    mode?: 'server_otp' | 'firebase_client';
+    identifier?: string;
+    message?: string;
+    error?: string;
+  }>;
+  resetPasswordWithOtp: (
+    identifier: string,
+    code: string,
+    newPassword: string,
+    channel?: 'email' | 'whatsapp' | 'sms'
+  ) => Promise<{ success: boolean; message?: string; error?: string }>;
 
   // Auth Modal
   isAuthModalOpen: boolean;
@@ -398,6 +444,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isLoadingDb, setIsLoadingDb] = useState<boolean>(true);
   const [isDbAvailable, setIsDbAvailable] = useState<boolean>(false);
   const [dbError, setDbError] = useState<string | null>(null);
+  const [authCapabilities, setAuthCapabilities] = useState<AuthCapabilities | null>(null);
   const clearDbError = useCallback(() => setDbError(null), []);
 
   const [patientVitals, setPatientVitals] = useState<PatientVitalRecord[]>([]);
@@ -514,7 +561,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [dismissToast]);
 
   const fetchUserAddresses = useCallback(async (uid: string) => {
-    if (!uid) return;
+    if (!uid || !isLoggedInRef.current) return;
     try {
       const data = await api.getUserAddresses(uid);
       if (Array.isArray(data)) {
@@ -533,6 +580,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
     } catch (e) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) return;
       console.warn('Failed to fetch addresses:', e);
       if (isServiceUnavailableError(e)) {
         setIsDbAvailable(false);
@@ -585,13 +633,14 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const fetchUserCart = useCallback(async (uid: string) => {
-    if (!uid || uid === 'usr-patient-default' || uid === 'usr-default') return;
+    if (!uid || !isLoggedInRef.current || uid === 'usr-patient-default' || uid === 'usr-default') return;
     try {
       const rows = await api.getCart(uid);
       if (Array.isArray(rows)) {
         setCartItems(mapServerCartRowsToFlowItems(rows));
       }
     } catch (e) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) return;
       console.warn('Failed to fetch MySQL cart:', e);
       if (isServiceUnavailableError(e)) {
         setIsDbAvailable(false);
@@ -716,6 +765,11 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       // Proceed with local session teardown cleanly even if logout log call fails
     }
 
+    setAuthToken(null);
+    if (firebaseAuth) {
+      firebaseAuth.signOut().catch(() => {});
+    }
+
     try {
       sessionStorage.setItem('carex_skip_splash', '1');
     } catch {}
@@ -781,9 +835,12 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           );
         }
       } catch (e) {
+        if (e instanceof ApiError && (e.status === 401 || e.status === 403)) return;
         console.warn('Notifications fetch error:', e);
-        setIsDbAvailable(false);
-        setDbError('Database Connection Error / Service Unavailable');
+        if (isServiceUnavailableError(e)) {
+          setIsDbAvailable(false);
+          setDbError('Database Connection Error / Service Unavailable');
+        }
       } finally {
         notifInFlightRef.current = null;
       }
@@ -859,7 +916,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const [dbStatusRes, provRes, bookRes, profileRes, srvRes, statsRes, catRes, durRes] = await Promise.allSettled([
           api.getDbStatus(),
           api.getProviders(),
-          api.getBookings(),
+          currentLoggedIn ? api.getBookings() : Promise.resolve(null),
           shouldFetchPatientProfile
             ? api
                 .getPatientProfile({
@@ -875,12 +932,15 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           shouldFetchCatalog ? api.getCareDurations() : Promise.resolve(null),
         ]);
 
+        const isAuthRejection = (r: PromiseSettledResult<any>) =>
+          r.status === 'rejected' && r.reason instanceof ApiError && (r.reason.status === 401 || r.reason.status === 403);
+
         const dbHealthOk =
           dbStatusRes.status === 'fulfilled' &&
           Boolean(dbStatusRes.value && dbStatusRes.value.isDbAvailable === true);
-        const provFailed = provRes.status === 'rejected';
-        const bookFailed = bookRes.status === 'rejected';
-        const profileFailed = profileRes.status === 'rejected';
+        const provFailed = provRes.status === 'rejected' && !isAuthRejection(provRes);
+        const bookFailed = currentLoggedIn && bookRes.status === 'rejected' && !isAuthRejection(bookRes);
+        const profileFailed = profileRes.status === 'rejected' && !isAuthRejection(profileRes);
         const srvFailed = shouldFetchCatalog && srvRes.status === 'rejected';
         const statsFailed = shouldFetchCatalog && statsRes.status === 'rejected';
         const catFailed = shouldFetchCatalog && catRes.status === 'rejected';
@@ -1005,10 +1065,10 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setProviders([]);
         }
 
-        if (bookRes.status === 'fulfilled' && Array.isArray(bookRes.value)) {
+        if (currentLoggedIn && bookRes.status === 'fulfilled' && Array.isArray(bookRes.value)) {
           const validBookings = bookRes.value.filter((b: any) => Boolean(b && typeof b === 'object' && b.id && b.status));
           setBookings(validBookings);
-        } else if (bookFailed || !dbHealthOk) {
+        } else if (!currentLoggedIn || bookFailed || !dbHealthOk) {
           setBookings([]);
         }
       } catch (err) {
@@ -1391,59 +1451,35 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     realtimeClientRef.current?.updateBookingsSubscription(bookingIdsSignature.split(','));
   }, [bookingIdsSignature]);
 
-  // Initial load on mount
-  useEffect(() => {
-    refreshData();
-  }, [refreshData]);
-
-  // Sync active role to localStorage
-  useEffect(() => {
-    localStorage.setItem('carex_active_role', activeRole);
-  }, [activeRole]);
-
-
-
-  const setActiveRole = (role: UserRole, navigateToPortal: boolean = false) => {
-    const safeRole: UserRole = role === 'provider' ? 'provider' : 'patient';
-    activeRoleRef.current = safeRole;
-    setActiveRoleState(safeRole);
-    localStorage.setItem('carex_active_role', safeRole);
-    if (navigateToPortal) {
-      if (safeRole === 'provider') {
-        setActiveTabState('provider-portal');
-      } else {
-        setActiveTabState('patient-portal');
+  const applyAuthenticatedSession = useCallback(
+    async (data: Record<string, any>, fallbackRole?: UserRole, navigateAfterLogin: boolean = true) => {
+      if (data?.token) {
+        setAuthToken(String(data.token));
       }
-    }
-  };
 
-  const setActiveTab = (tab: NavigationTab) => {
-    setActiveTabState(tab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-
-  // OTP Login to Profile: Directly takes user to their profile view
-  const loginWithOtp = async (identifier: string, role: UserRole, code?: string): Promise<boolean> => {
-    try {
-      const data = await api.verifyOtp(identifier, code || '8421', role);
-      const rawRole = data.role || data.user?.role || role;
+      const rawRole = String(data?.role || data?.user?.role || fallbackRole || 'patient').toLowerCase();
       const resolvedRole: UserRole = rawRole === 'provider' ? 'provider' : 'patient';
 
-      if (data.success && data.user) {
-        isLoggedInRef.current = true;
-        activeRoleRef.current = resolvedRole;
-        setIsLoggedInState(true);
+      isLoggedInRef.current = true;
+      activeRoleRef.current = resolvedRole;
+      setIsLoggedInState(true);
+      setActiveRoleState(resolvedRole);
+      try {
         localStorage.setItem('carex_is_logged_in', 'true');
-        const u = data.user;
+        localStorage.setItem('carex_active_role', resolvedRole);
+      } catch {}
+
+      const u = data?.user;
+      if (u) {
         if (resolvedRole === 'patient') {
           localStorage.removeItem('carex_saved_addresses');
           localStorage.removeItem('carex_selected_address');
           localStorage.removeItem('carex_flow_address');
           const pat = u.patient;
           let mergedPatient: PatientUser = {
-            id: u.uid || u.id || (pat ? pat.userId : `usr-${Date.now()}`),
-            name: u.name || pat?.name || 'Patient User',
+            ...EMPTY_PATIENT,
+            id: u.uid || u.id || (pat ? pat.userId : ''),
+            name: u.name || u.fullName || pat?.name || 'Patient User',
             email: u.email || '',
             phone: u.phone || pat?.phone || '',
             address: u.address || pat?.address || '',
@@ -1457,33 +1493,35 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             emergencyContact: {
               name: pat?.emergencyContactName || '',
               relationship: pat?.emergencyContactRelationship || '',
-              phone: pat?.emergencyContactPhone || u.phone || ''
+              phone: pat?.emergencyContactPhone || u.phone || '',
             },
-            prescriptions: []
+            prescriptions: [],
           };
-          try {
-            const fullProfile = await api.getPatientProfile({
-              uid: mergedPatient.id || undefined,
-              email: mergedPatient.email || undefined,
-              phone: mergedPatient.phone || undefined,
-            });
-            if (fullProfile && typeof fullProfile === 'object') {
-              const nextDob = fullProfile.dateOfBirth || mergedPatient.dateOfBirth;
-              mergedPatient = {
-                ...mergedPatient,
-                ...fullProfile,
-                id: fullProfile.id || mergedPatient.id,
-                name: fullProfile.name || mergedPatient.name,
-                email: fullProfile.email || mergedPatient.email,
-                phone: fullProfile.phone || mergedPatient.phone,
-                dateOfBirth: nextDob,
-                age: getDisplayAge(nextDob, fullProfile.age ?? mergedPatient.age, mergedPatient.age || 0),
-                emergencyContact: fullProfile.emergencyContact || mergedPatient.emergencyContact,
-              };
-            }
-          } catch (profileErr) {
-            if (!(profileErr instanceof ApiError && profileErr.status === 404)) {
-              console.warn('Patient profile hydration notice:', profileErr);
+          if (mergedPatient.id) {
+            try {
+              const fullProfile = await api.getPatientProfile({
+                uid: mergedPatient.id || undefined,
+                email: mergedPatient.email || undefined,
+                phone: mergedPatient.phone || undefined,
+              });
+              if (fullProfile && typeof fullProfile === 'object') {
+                const nextDob = fullProfile.dateOfBirth || mergedPatient.dateOfBirth;
+                mergedPatient = {
+                  ...mergedPatient,
+                  ...fullProfile,
+                  id: fullProfile.id || mergedPatient.id,
+                  name: fullProfile.name || mergedPatient.name,
+                  email: fullProfile.email || mergedPatient.email,
+                  phone: fullProfile.phone || mergedPatient.phone,
+                  dateOfBirth: nextDob,
+                  age: getDisplayAge(nextDob, fullProfile.age ?? mergedPatient.age, mergedPatient.age || 0),
+                  emergencyContact: fullProfile.emergencyContact || mergedPatient.emergencyContact,
+                };
+              }
+            } catch (profileErr) {
+              if (!(profileErr instanceof ApiError && profileErr.status === 404)) {
+                console.warn('Patient profile hydration notice:', profileErr);
+              }
             }
           }
           patientUserRef.current = mergedPatient;
@@ -1510,12 +1548,20 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             });
           }
         } else if (resolvedRole === 'provider') {
-          const prov = u.provider || providers.find(p => p.email?.toLowerCase() === u.email?.toLowerCase() || p.phone === u.phone);
-          if (prov) {
+          const prov = u.provider || data.provider || providers.find(
+            (p) =>
+              (u.email && p.email?.toLowerCase() === String(u.email).toLowerCase()) ||
+              (u.phone && p.phone === u.phone)
+          );
+          if (prov?.id) {
             setActiveProviderId(prov.id);
           } else {
             const freshProviders = await api.getProviders().catch(() => []);
-            const matchedFresh = freshProviders.find((p: any) => p.email?.toLowerCase() === u.email?.toLowerCase() || p.phone === u.phone);
+            const matchedFresh = freshProviders.find(
+              (p: any) =>
+                (u.email && p.email?.toLowerCase() === String(u.email).toLowerCase()) ||
+                (u.phone && p.phone === u.phone)
+            );
             const finalId = matchedFresh ? matchedFresh.id : (u.id || u.uid || '');
             if (finalId) {
               setActiveProviderId(finalId);
@@ -1524,27 +1570,243 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       }
 
-      // Update active role
-      activeRoleRef.current = resolvedRole;
-      setActiveRoleState(resolvedRole);
-      try {
-        localStorage.setItem('carex_active_role', resolvedRole);
-      } catch {}
-      if (resolvedRole === 'provider') {
+      if (navigateAfterLogin && resolvedRole === 'provider') {
         setActiveTabState('provider-visits');
       }
       setIsAuthModalOpen(false);
-      return true;
+      await refreshData(false);
+      return resolvedRole;
+    },
+    [providers, refreshData]
+  );
+
+  // Initial auth capabilities & HttpOnly cookie/JWT session hydration on mount
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const capRes = await api.getAuthCapabilities().catch(() => null);
+        if (active && capRes?.capabilities) {
+          setAuthCapabilities(capRes.capabilities);
+        }
+        const meRes = await api.getMe().catch((err) => {
+          if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+            return { unauthorized: true };
+          }
+          return null;
+        });
+        if (!active) return;
+        if (meRes && 'user' in meRes && meRes.user) {
+          await applyAuthenticatedSession({ user: meRes.user, role: meRes.user.role }, meRes.user.role, false);
+        } else {
+          if (meRes && 'unauthorized' in meRes) {
+            setAuthToken(null);
+            isLoggedInRef.current = false;
+            setIsLoggedInState(false);
+            localStorage.removeItem('carex_is_logged_in');
+          }
+          await refreshData();
+        }
+      } catch {
+        if (active) {
+          await refreshData();
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Sync active role to localStorage
+  useEffect(() => {
+    localStorage.setItem('carex_active_role', activeRole);
+  }, [activeRole]);
+
+  const setActiveRole = (role: UserRole, navigateToPortal: boolean = false) => {
+    const safeRole: UserRole = role === 'provider' ? 'provider' : 'patient';
+    activeRoleRef.current = safeRole;
+    setActiveRoleState(safeRole);
+    localStorage.setItem('carex_active_role', safeRole);
+    if (navigateToPortal) {
+      if (safeRole === 'provider') {
+        setActiveTabState('provider-portal');
+      } else {
+        setActiveTabState('patient-portal');
+      }
+    }
+  };
+
+  const setActiveTab = (tab: NavigationTab) => {
+    setActiveTabState(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const loginWithPassword = async (
+    identifier: string,
+    password: string
+  ): Promise<{ success: boolean; role?: UserRole; error?: string }> => {
+    try {
+      const data = await api.loginWithPassword(identifier, password);
+      if (data?.success && data?.user) {
+        const resolvedRole = await applyAuthenticatedSession(data, data.role);
+        showToast('Welcome Back', `Signed in as ${data.user.name || data.user.email || 'Member'}.`, 'success');
+        return { success: true, role: resolvedRole };
+      }
+      const errMsg = data?.error || 'Invalid credentials.';
+      return { success: false, error: errMsg };
+    } catch (error: any) {
+      if (error instanceof ApiError && error.status !== 503) {
+        return { success: false, error: error.message || 'Invalid credentials.' };
+      }
+      setIsDbAvailable(false);
+      setDbError('Database Connection Error / Service Unavailable');
+      return { success: false, error: 'Database Connection Error / Service Unavailable' };
+    }
+  };
+
+  const requestLoginOtp = async (
+    identifier: string,
+    channel?: 'email' | 'whatsapp' | 'sms'
+  ) => {
+    try {
+      const res = await api.requestOtp(identifier, channel);
+      return {
+        success: Boolean(res?.success !== false),
+        channel: res?.channel,
+        mode: res?.mode,
+        identifier: res?.identifier,
+        message: res?.message,
+      };
+    } catch (error: any) {
+      if (error instanceof ApiError && error.status === 503 && !error.message?.toLowerCase().includes('smtp') && !error.message?.toLowerCase().includes('whatsapp')) {
+        setIsDbAvailable(false);
+        setDbError('Database Connection Error / Service Unavailable');
+      }
+      return {
+        success: false,
+        error: error?.message || 'Unable to send verification code.',
+      };
+    }
+  };
+
+  // Strict 6-digit OTP Login (Zero Demo Backdoors)
+  const loginWithOtp = async (
+    identifier: string,
+    role: UserRole,
+    code?: string,
+    channel?: 'email' | 'whatsapp' | 'sms'
+  ): Promise<boolean> => {
+    if (!code || !code.trim()) {
+      showToast('Code Required', 'Please enter the 6-digit verification code sent to you.', 'error');
+      return false;
+    }
+    try {
+      const data = await api.verifyOtp(identifier, code.trim(), role, channel);
+      if (data?.success && data?.user) {
+        await applyAuthenticatedSession(data, role);
+        showToast('Verified & Signed In', `Welcome to Map2Medic, ${data.user.name || 'User'}.`, 'success');
+        return true;
+      }
+      showToast('Verification Failed', data?.error || 'Invalid verification code.', 'error');
+      return false;
     } catch (error: any) {
       console.error('OTP login error:', error);
       if (error instanceof ApiError && error.status !== 503) {
-        showToast('Invalid Code', error.message || 'Please enter the correct verification code', 'error');
+        showToast('Invalid Code', error.message || 'Please enter the correct 6-digit verification code.', 'error');
         return false;
       }
       setIsDbAvailable(false);
       setDbError('Database Connection Error / Service Unavailable');
       showToast('Service Unavailable', 'Database Connection Error / Service Unavailable', 'error');
       return false;
+    }
+  };
+
+  const loginWithFirebaseIdToken = async (
+    idToken: string,
+    role?: UserRole
+  ): Promise<{ success: boolean; role?: UserRole; error?: string }> => {
+    try {
+      const data = await api.exchangeFirebaseToken(idToken, role);
+      if (data?.success && data?.user) {
+        const resolvedRole = await applyAuthenticatedSession(data, role);
+        showToast('Signed In', `Welcome, ${data.user.name || data.user.email || 'Member'}!`, 'success');
+        return { success: true, role: resolvedRole };
+      }
+      return { success: false, error: data?.error || 'Unable to verify social login token.' };
+    } catch (error: any) {
+      if (error instanceof ApiError && error.status !== 503) {
+        return { success: false, error: error.message || 'Unable to verify federated identity.' };
+      }
+      setIsDbAvailable(false);
+      setDbError('Database Connection Error / Service Unavailable');
+      return { success: false, error: 'Database Connection Error / Service Unavailable' };
+    }
+  };
+
+  const signupWithCredentials = async (
+    payload: Record<string, any>
+  ): Promise<{ success: boolean; role?: UserRole; user?: any; provider?: any; error?: string }> => {
+    try {
+      const data = await api.signupUser(payload);
+      if (data?.success && data?.user) {
+        const requestedRole: UserRole = payload?.role === 'provider' ? 'provider' : 'patient';
+        const resolvedRole = await applyAuthenticatedSession(data, requestedRole, false);
+        showToast(
+          'Account Registered!',
+          data.message || `Welcome to Map2Medic!`,
+          'success'
+        );
+        return { success: true, role: resolvedRole, user: data.user, provider: data.provider || data.user?.provider };
+      }
+      return { success: false, error: data?.error || 'Could not register account.' };
+    } catch (error: any) {
+      if (error instanceof ApiError && error.status !== 503) {
+        return { success: false, error: error.message || 'Registration failed.' };
+      }
+      setIsDbAvailable(false);
+      setDbError('Database Connection Error / Service Unavailable');
+      return { success: false, error: 'Database Connection Error / Service Unavailable' };
+    }
+  };
+
+  const forgotPasswordOtp = async (
+    identifier: string,
+    channel?: 'email' | 'whatsapp' | 'sms'
+  ) => {
+    try {
+      const res = await api.forgotPassword(identifier, channel);
+      return {
+        success: Boolean(res?.success !== false),
+        channel: res?.channel,
+        mode: res?.mode,
+        identifier: res?.identifier,
+        message: res?.message,
+      };
+    } catch (error: any) {
+      return {
+        success: false,
+        error: error?.message || 'Unable to initiate password reset.',
+      };
+    }
+  };
+
+  const resetPasswordWithOtp = async (
+    identifier: string,
+    code: string,
+    newPassword: string,
+    channel?: 'email' | 'whatsapp' | 'sms'
+  ) => {
+    try {
+      const res = await api.resetPassword(identifier, code, newPassword, channel);
+      return { success: Boolean(res?.success !== false), message: res?.message };
+    } catch (error: any) {
+      return {
+        success: false,
+        error: error?.message || 'Unable to reset password.',
+      };
     }
   };
 
@@ -2497,6 +2759,11 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [resolveActiveCartUserId, showToast]);
 
   const submitOrderFromCart = useCallback(async (paymentMethodChoice?: PaymentMethod, paymentDetails?: any, customMeta?: any): Promise<Booking | null> => {
+    if (!isLoggedInRef.current || !patientUserRef.current?.id) {
+      showToast('Sign In Required', 'Please sign in or create an account to confirm your visit.', 'info');
+      openAuthModal('patient', 'login');
+      return null;
+    }
     if (hasActiveBooking) {
       showToast(
         'Ongoing Visit Active',
@@ -3127,7 +3394,14 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateProviderProfile,
         requestProviderPayout,
         uploadProviderCredential,
+        authCapabilities,
         loginWithOtp,
+        loginWithPassword,
+        requestLoginOtp,
+        loginWithFirebaseIdToken,
+        signupWithCredentials,
+        forgotPasswordOtp,
+        resetPasswordWithOtp,
         isAuthModalOpen,
         setIsAuthModalOpen,
         authModalRole,

@@ -10,13 +10,20 @@ SET FOREIGN_KEY_CHECKS = 0;
 
 CREATE TABLE IF NOT EXISTS `users` (
   `uid` varchar(255) NOT NULL,
-  `email` varchar(255) NOT NULL,
+  `email` varchar(255) DEFAULT NULL,
   `name` varchar(255) NOT NULL,
   `phone` varchar(100) DEFAULT NULL,
+  `whatsapp_opt_in` tinyint(1) NOT NULL DEFAULT 1,
   `role` enum('patient','provider','admin') NOT NULL DEFAULT 'patient',
   `admin_role` enum('super_admin','clinical_verifier','dispatch_ops','finance_admin','support_agent') DEFAULT NULL,
   `account_status` enum('active','suspended','deactivated') NOT NULL DEFAULT 'active',
   `password_hash` varchar(255) DEFAULT NULL,
+  `google_uid` varchar(128) DEFAULT NULL,
+  `apple_uid` varchar(128) DEFAULT NULL,
+  `is_email_verified` tinyint(1) NOT NULL DEFAULT 0,
+  `is_phone_verified` tinyint(1) NOT NULL DEFAULT 0,
+  `failed_login_attempts` int(11) NOT NULL DEFAULT 0,
+  `locked_until` datetime DEFAULT NULL,
   `totp_secret` varchar(64) DEFAULT NULL,
   `is_2fa_enabled` tinyint(1) NOT NULL DEFAULT 0,
   `suspended_reason` text DEFAULT NULL,
@@ -24,18 +31,39 @@ CREATE TABLE IF NOT EXISTS `users` (
   `last_login_at` datetime DEFAULT NULL,
   `created_at` datetime DEFAULT current_timestamp(),
   PRIMARY KEY (`uid`),
-  UNIQUE KEY `uk_users_email` (`email`)
+  UNIQUE KEY `uk_users_email` (`email`),
+  UNIQUE KEY `uk_users_google_uid` (`google_uid`),
+  UNIQUE KEY `uk_users_apple_uid` (`apple_uid`),
+  KEY `idx_users_phone` (`phone`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `auth_otps` (
   `id` varchar(64) NOT NULL,
   `identifier` varchar(120) NOT NULL,
-  `otp_code` varchar(10) NOT NULL,
+  `channel` enum('email','whatsapp','sms') NOT NULL DEFAULT 'email',
+  `otp_code` varchar(10) NOT NULL DEFAULT '******',
+  `otp_hash` varchar(255) DEFAULT NULL,
+  `provider_message_id` varchar(128) DEFAULT NULL,
   `expires_at` timestamp NOT NULL,
   `attempts` int(11) DEFAULT 0,
   `is_used` tinyint(1) DEFAULT 0,
   `created_at` timestamp NULL DEFAULT current_timestamp(),
-  PRIMARY KEY (`id`)
+  PRIMARY KEY (`id`),
+  KEY `idx_otp_lookup` (`identifier`,`channel`,`is_used`,`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `whatsapp_message_logs` (
+  `id` bigint(20) NOT NULL AUTO_INCREMENT,
+  `recipient_phone` varchar(24) NOT NULL,
+  `template_name` varchar(100) NOT NULL,
+  `category` enum('AUTHENTICATION','UTILITY','MARKETING') NOT NULL,
+  `wamid` varchar(128) DEFAULT NULL,
+  `status` enum('sent','delivered','read','failed') DEFAULT 'sent',
+  `error_message` text DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `idx_wa_phone` (`recipient_phone`),
+  KEY `idx_wa_wamid` (`wamid`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `user_logins` (

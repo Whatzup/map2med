@@ -3,6 +3,8 @@ import type { Request, Response } from 'express';
 
 import { NO_STORE_HEADERS } from '../config.ts';
 import { intQuery, strParam, strQuery } from '../algorithms.ts';
+import { requireAuth, requireRole } from '../middleware/rbac.ts';
+import type { AuthRequest } from '../middleware/rbac.ts';
 import * as bookingService from '../services/bookingService.ts';
 import { BookingDispatchError } from '../services/bookingService.ts';
 import * as catalogService from '../services/catalogService.ts';
@@ -57,8 +59,8 @@ async function handleListVisits(req: Request, res: Response) {
   }
 }
 
-router.get('/api/visits', handleListVisits);
-router.get('/api/v1/visits', handleListVisits);
+router.get('/api/visits', requireRole(['provider', 'admin']), handleListVisits);
+router.get('/api/v1/visits', requireRole(['provider', 'admin']), handleListVisits);
 
 async function handleGetVisit(req: Request, res: Response) {
   setNoStore(res);
@@ -75,8 +77,8 @@ async function handleGetVisit(req: Request, res: Response) {
   }
 }
 
-router.get('/api/visits/:visitId', handleGetVisit);
-router.get('/api/v1/visits/:visitId', handleGetVisit);
+router.get('/api/visits/:visitId', requireRole(['provider', 'admin']), handleGetVisit);
+router.get('/api/v1/visits/:visitId', requireRole(['provider', 'admin']), handleGetVisit);
 
 async function handleListBookings(req: Request, res: Response) {
   setNoStore(res);
@@ -92,10 +94,10 @@ async function handleListBookings(req: Request, res: Response) {
   }
 }
 
-router.get('/api/bookings', handleListBookings);
-router.get('/api/v1/bookings', handleListBookings);
+router.get('/api/bookings', requireAuth(), handleListBookings);
+router.get('/api/v1/bookings', requireAuth(), handleListBookings);
 
-router.get('/api/bookings/active', async (req, res) => {
+router.get('/api/bookings/active', requireAuth(), async (req, res) => {
   setNoStore(res);
   const limit = intQuery(req.query.limit, 60, 1, 200);
   try {
@@ -120,16 +122,23 @@ async function handleGetBooking(req: Request, res: Response) {
   }
 }
 
-router.get('/api/bookings/:bookingId', handleGetBooking);
-router.get('/api/v1/bookings/:bookingId', handleGetBooking);
+router.get('/api/bookings/:bookingId', requireAuth(), handleGetBooking);
+router.get('/api/v1/bookings/:bookingId', requireAuth(), handleGetBooking);
 
-async function handleCreateBooking(req: Request, res: Response) {
-  const payload = bodyObj(req);
-  const patientId = payload.patientId || payload.patient_id || null;
+async function handleCreateBooking(req: AuthRequest, res: Response) {
+  const rawPayload = bodyObj(req);
+  const enforcedPatientId =
+    req.user?.role === 'patient'
+      ? req.user.uid
+      : rawPayload.patientId || rawPayload.patient_id || req.user?.uid || null;
+  const payload: Record<string, any> = {
+    ...rawPayload,
+    ...(enforcedPatientId ? { patientId: enforcedPatientId, patient_id: enforcedPatientId } : {}),
+  };
   const patientPhone = payload.patientPhone || payload.patient_phone || null;
   try {
     const existingActive = await bookingService.checkExistingActiveBooking(
-      patientId ? String(patientId) : null,
+      enforcedPatientId ? String(enforcedPatientId) : null,
       patientPhone ? String(patientPhone) : null
     );
     if (existingActive) {
@@ -157,8 +166,8 @@ async function handleCreateBooking(req: Request, res: Response) {
   }
 }
 
-router.post('/api/bookings', handleCreateBooking);
-router.post('/api/v1/bookings', handleCreateBooking);
+router.post('/api/bookings', requireRole(['patient', 'admin']), handleCreateBooking);
+router.post('/api/v1/bookings', requireRole(['patient', 'admin']), handleCreateBooking);
 
 async function handleCreatePaymentOrder(req: Request, res: Response) {
   try {
@@ -177,8 +186,8 @@ async function handleCreatePaymentOrder(req: Request, res: Response) {
   }
 }
 
-router.post('/api/payments/create-order', handleCreatePaymentOrder);
-router.post('/api/v1/payments/create-order', handleCreatePaymentOrder);
+router.post('/api/payments/create-order', requireRole(['patient', 'admin']), handleCreatePaymentOrder);
+router.post('/api/v1/payments/create-order', requireRole(['patient', 'admin']), handleCreatePaymentOrder);
 
 async function handleVerifyPayment(req: Request, res: Response) {
   try {
@@ -200,8 +209,8 @@ async function handleVerifyPayment(req: Request, res: Response) {
   }
 }
 
-router.post('/api/payments/verify', handleVerifyPayment);
-router.post('/api/v1/payments/verify', handleVerifyPayment);
+router.post('/api/payments/verify', requireRole(['patient', 'admin']), handleVerifyPayment);
+router.post('/api/v1/payments/verify', requireRole(['patient', 'admin']), handleVerifyPayment);
 
 async function handlePaymentWebhook(req: Request, res: Response) {
   try {
@@ -216,7 +225,7 @@ async function handlePaymentWebhook(req: Request, res: Response) {
 router.post('/api/payments/webhook', handlePaymentWebhook);
 router.post('/api/v1/payments/webhook', handlePaymentWebhook);
 
-async function handleUpdateBookingStatus(req: Request, res: Response) {
+async function handleUpdateBookingStatus(req: AuthRequest, res: Response) {
   const bookingId = strParam(req.params.bookingId);
   const payload = bodyObj(req);
   const statusVal = String(payload.status || '');
@@ -224,13 +233,14 @@ async function handleUpdateBookingStatus(req: Request, res: Response) {
     payload.vitalsRecorded !== undefined && payload.vitalsRecorded !== null
       ? payload.vitalsRecorded
       : payload.notes ?? null;
+  const allowOverride = req.user?.role === 'admin' && Boolean(payload.adminOverride);
   try {
     const updated = await bookingService.updateBookingStatus(
       bookingId,
       statusVal,
       notesOrVitals,
       payload.progressChecklist ?? null,
-      Boolean(payload.adminOverride)
+      allowOverride
     );
     setNoStore(res);
     return res.status(200).json(updated);
@@ -247,8 +257,8 @@ async function handleUpdateBookingStatus(req: Request, res: Response) {
   }
 }
 
-router.patch('/api/bookings/:bookingId/status', handleUpdateBookingStatus);
-router.put('/api/v1/bookings/:bookingId/status', handleUpdateBookingStatus);
+router.patch('/api/bookings/:bookingId/status', requireRole(['provider', 'admin']), handleUpdateBookingStatus);
+router.put('/api/v1/bookings/:bookingId/status', requireRole(['provider', 'admin']), handleUpdateBookingStatus);
 
 async function handleAcceptBooking(req: Request, res: Response) {
   const bookingId = strParam(req.params.bookingId);
@@ -270,10 +280,10 @@ async function handleAcceptBooking(req: Request, res: Response) {
   }
 }
 
-router.post('/api/bookings/:bookingId/accept', handleAcceptBooking);
-router.post('/api/bookings/:bookingId/approve', handleAcceptBooking);
+router.post('/api/bookings/:bookingId/accept', requireRole(['provider', 'admin']), handleAcceptBooking);
+router.post('/api/bookings/:bookingId/approve', requireRole(['provider', 'admin']), handleAcceptBooking);
 
-router.post('/api/bookings/:bookingId/decline', async (req, res) => {
+router.post('/api/bookings/:bookingId/decline', requireRole(['provider', 'admin']), async (req, res) => {
   const bookingId = strParam(req.params.bookingId);
   const payload = bodyObj(req);
   try {
@@ -293,7 +303,7 @@ router.post('/api/bookings/:bookingId/decline', async (req, res) => {
   }
 });
 
-router.post('/api/bookings/:bookingId/provider-cancel', async (req, res) => {
+router.post('/api/bookings/:bookingId/provider-cancel', requireRole(['provider', 'admin']), async (req, res) => {
   const bookingId = strParam(req.params.bookingId);
   const payload = bodyObj(req);
   try {
@@ -307,7 +317,7 @@ router.post('/api/bookings/:bookingId/provider-cancel', async (req, res) => {
   }
 });
 
-router.post('/api/bookings/:bookingId/enroute', async (req, res) => {
+router.post('/api/bookings/:bookingId/enroute', requireRole(['provider', 'admin']), async (req, res) => {
   const bookingId = strParam(req.params.bookingId);
   const payload = bodyObj(req);
   const eta = payload.etaMinutes;
@@ -320,7 +330,7 @@ router.post('/api/bookings/:bookingId/enroute', async (req, res) => {
   }
 });
 
-router.post('/api/bookings/:bookingId/arrived', async (req, res) => {
+router.post('/api/bookings/:bookingId/arrived', requireRole(['provider', 'admin']), async (req, res) => {
   const bookingId = strParam(req.params.bookingId);
   try {
     const updated = await bookingService.setBookingArrived(bookingId);
@@ -330,7 +340,7 @@ router.post('/api/bookings/:bookingId/arrived', async (req, res) => {
   }
 });
 
-router.post('/api/bookings/:bookingId/start-service', async (req, res) => {
+router.post('/api/bookings/:bookingId/start-service', requireRole(['provider', 'admin']), async (req, res) => {
   const bookingId = strParam(req.params.bookingId);
   const payload = bodyObj(req);
   const otp = payload.otp;
@@ -348,7 +358,7 @@ router.post('/api/bookings/:bookingId/start-service', async (req, res) => {
   }
 });
 
-router.patch('/api/bookings/:bookingId/items/:itemId', async (req, res) => {
+router.patch('/api/bookings/:bookingId/items/:itemId', requireRole(['provider', 'admin']), async (req, res) => {
   const bookingId = strParam(req.params.bookingId);
   const itemId = strParam(req.params.itemId);
   const payload = bodyObj(req);
@@ -368,7 +378,7 @@ router.patch('/api/bookings/:bookingId/items/:itemId', async (req, res) => {
   }
 });
 
-router.post('/api/bookings/:bookingId/complete-provider', async (req, res) => {
+router.post('/api/bookings/:bookingId/complete-provider', requireRole(['provider', 'admin']), async (req, res) => {
   const bookingId = strParam(req.params.bookingId);
   const payload = bodyObj(req);
   try {
@@ -391,7 +401,7 @@ router.post('/api/bookings/:bookingId/complete-provider', async (req, res) => {
   }
 });
 
-router.post('/api/bookings/:bookingId/complete-patient', async (req, res) => {
+router.post('/api/bookings/:bookingId/complete-patient', requireRole(['patient', 'admin']), async (req, res) => {
   const bookingId = strParam(req.params.bookingId);
   const payload = bodyObj(req);
   try {
@@ -414,10 +424,11 @@ router.post('/api/bookings/:bookingId/complete-patient', async (req, res) => {
   }
 });
 
-async function handleCancelBooking(req: Request, res: Response) {
+async function handleCancelBooking(req: AuthRequest, res: Response) {
   const payload = bodyObj(req);
   const resolvedId = strParam(req.params.bookingId) || String(payload.visit_id || payload.bookingId || '');
-  const patientId = payload.patient_id || payload.patientId || null;
+  const patientId =
+    req.user?.role === 'patient' ? req.user.uid : payload.patient_id || payload.patientId || null;
   const patientPhone = payload.patient_phone || payload.patientPhone || null;
   const reason = payload.reason || null;
   if (!resolvedId) {
@@ -451,17 +462,17 @@ async function handleCancelBooking(req: Request, res: Response) {
   }
 }
 
-router.post('/api/bookings/:bookingId/cancel', handleCancelBooking);
-router.patch('/api/bookings/:bookingId/cancel', handleCancelBooking);
-router.post('/api/v1/bookings/:bookingId/cancel', handleCancelBooking);
-router.patch('/api/v1/bookings/:bookingId/cancel', handleCancelBooking);
-router.post('/api/visits/:bookingId/cancel', handleCancelBooking);
-router.patch('/api/visits/:bookingId/cancel', handleCancelBooking);
+router.post('/api/bookings/:bookingId/cancel', requireRole(['patient', 'provider', 'admin']), handleCancelBooking);
+router.patch('/api/bookings/:bookingId/cancel', requireRole(['patient', 'provider', 'admin']), handleCancelBooking);
+router.post('/api/v1/bookings/:bookingId/cancel', requireRole(['patient', 'provider', 'admin']), handleCancelBooking);
+router.patch('/api/v1/bookings/:bookingId/cancel', requireRole(['patient', 'provider', 'admin']), handleCancelBooking);
+router.post('/api/visits/:bookingId/cancel', requireRole(['patient', 'provider', 'admin']), handleCancelBooking);
+router.patch('/api/visits/:bookingId/cancel', requireRole(['patient', 'provider', 'admin']), handleCancelBooking);
 
-async function handleSubmitVisitReview(req: Request, res: Response) {
+async function handleSubmitVisitReview(req: AuthRequest, res: Response) {
   const bookingId = strParam(req.params.bookingId);
   const payload = bodyObj(req);
-  const requesterId = req.headers['x-user-id'] ? String(req.headers['x-user-id']) : null;
+  const requesterId = req.user?.uid || (req.headers['x-user-id'] ? String(req.headers['x-user-id']) : null);
   try {
     const result = await catalogService.submitVisitReview(bookingId, payload, requesterId);
     setNoStore(res);
@@ -482,7 +493,7 @@ async function handleSubmitVisitReview(req: Request, res: Response) {
   }
 }
 
-router.post('/api/bookings/:bookingId/review', handleSubmitVisitReview);
-router.post('/api/v1/bookings/:bookingId/review', handleSubmitVisitReview);
+router.post('/api/bookings/:bookingId/review', requireRole(['patient', 'admin']), handleSubmitVisitReview);
+router.post('/api/v1/bookings/:bookingId/review', requireRole(['patient', 'admin']), handleSubmitVisitReview);
 
 export default router;

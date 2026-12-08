@@ -5,6 +5,9 @@ import type { NextFunction, Request, Response } from 'express';
 import { executeStmt, queryAll, queryOne, withConnection, withTransaction } from '../db.ts';
 import type { DbConnection } from '../db.ts';
 import { ensureAdminSchema } from './adminSchema.ts';
+import { ensureAuthSchema } from './authSchema.ts';
+import { requestOtp as requestMultiChannelOtp, verifyOtpRecord } from './authService.ts';
+import { normalizeEmailOptional, normalizePhoneOptional } from '../utils/authHelpers.ts';
 
 export const ADMIN_ROLES = [
   'super_admin',
@@ -34,6 +37,8 @@ export function getJwtSecret(): string {
   }
   return EPHEMERAL_FALLBACK_SECRET;
 }
+
+export const getAdminJwtSecret = getJwtSecret;
 
 function getEnvAdminPasscode(): string {
   return (process.env.ADMIN_ACCESS_PASSCODE || '').trim();
@@ -526,28 +531,46 @@ export async function loginAdminCredentials(opts: {
   ipAddress?: string;
   userAgent?: string;
 }): Promise<Record<string, any>> {
-  await ensureAdminSchema();
-  const cleanIdent = (opts.email || '').trim().toLowerCase();
+  await Promise.all([ensureAdminSchema(), ensureAuthSchema()]);
+  const rawIdent = (opts.email || '').trim();
+  const cleanIdent = rawIdent.toLowerCase();
   if (!cleanIdent || !opts.password) {
-    throw new HttpError(400, 'Username/email and password are required.');
+    throw new HttpError(400, 'Username, email, or mobile number and password are required.');
+  }
+
+  let normalizedPhone: string | null = null;
+  if (!cleanIdent.includes('@') && /[0-9]{6,}/.test(cleanIdent)) {
+    try {
+      normalizedPhone = normalizePhoneOptional(rawIdent);
+    } catch {
+      normalizedPhone = null;
+    }
   }
 
   return withConnection(async (conn) => {
     const user = await queryOne(
       conn,
-      `SELECT uid, email, name, role, admin_role, account_status, password_hash, totp_secret, is_2fa_enabled
+      `SELECT uid, email, name, phone, role, admin_role, account_status, password_hash,
+              totp_secret, is_2fa_enabled, failed_login_attempts, locked_until
        FROM users
-       WHERE (LOWER(email) = ? OR LOWER(name) = ?) AND role = 'admin'
+       WHERE (LOWER(email) = ? OR LOWER(name) = ? OR (? IS NOT NULL AND phone = ?))
+         AND role = 'admin'
        ORDER BY (LOWER(email) = ?) DESC
        LIMIT 1;`,
-      [cleanIdent, cleanIdent, cleanIdent]
+      [cleanIdent, cleanIdent, normalizedPhone, normalizedPhone, cleanIdent]
     );
     const envPasscode = getEnvAdminPasscode();
     if (!user) {
-      throw new HttpError(401, 'Invalid admin username/email or password.');
+      throw new HttpError(401, 'Invalid admin credentials.');
     }
     if ((user.account_status || 'active') !== 'active') {
       throw new HttpError(403, 'This admin account is suspended.');
+    }
+    if (user.locked_until && new Date(user.locked_until) > new Date()) {
+      throw new HttpError(
+        429,
+        'Admin account temporarily locked due to multiple failed attempts. Try again in 15 minutes.'
+      );
     }
 
     const storedHash = String(user.password_hash || '');
@@ -560,8 +583,27 @@ export async function loginAdminCredentials(opts: {
       }
     }
     if (!pwOk) {
-      throw new HttpError(401, 'Invalid admin username/email or password.');
+      const attempts = Number(user.failed_login_attempts || 0) + 1;
+      const lockUntil = attempts >= 5 ? new Date(Date.now() + 15 * 60 * 1000) : null;
+      await executeStmt(
+        conn,
+        'UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE uid = ?;',
+        [attempts, lockUntil, user.uid]
+      );
+      if (lockUntil) {
+        throw new HttpError(
+          429,
+          'Admin account temporarily locked for 15 minutes due to 5 failed attempts.'
+        );
+      }
+      throw new HttpError(401, 'Invalid admin credentials.');
     }
+
+    await executeStmt(
+      conn,
+      'UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE uid = ?;',
+      [user.uid]
+    );
 
     const adminRole = String(user.admin_role || 'super_admin');
     if (Boolean(user.is_2fa_enabled) && user.totp_secret) {
@@ -584,6 +626,99 @@ export async function loginAdminCredentials(opts: {
       targetType: 'user',
       targetId: String(user.uid),
       afterState: { method: 'password' },
+      ipAddress: opts.ipAddress || 'unknown',
+      userAgent: opts.userAgent || '',
+    });
+
+    const token = createAdminAccessToken({ ...user, admin_role: adminRole });
+    return {
+      success: true,
+      requires2fa: false,
+      accessToken: token,
+      tokenType: 'Bearer',
+      expiresInSeconds: ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+      admin: {
+        uid: user.uid,
+        email: user.email,
+        name: user.name,
+        adminRole,
+        is2faEnabled: Boolean(user.is_2fa_enabled),
+        permissions: Array.from(perms).sort(),
+      },
+    };
+  });
+}
+
+export async function requestAdminEmailOtp(rawEmail: string): Promise<Record<string, any>> {
+  await Promise.all([ensureAdminSchema(), ensureAuthSchema()]);
+  const normalizedEmail = normalizeEmailOptional(rawEmail);
+  if (!normalizedEmail) {
+    throw new HttpError(400, 'A valid administrator work email address is required.');
+  }
+  const result = await requestMultiChannelOtp(normalizedEmail, 'email', { adminOnly: true });
+  if (!result.success) {
+    throw new HttpError(Number(result.httpStatus || 400), String(result.error || 'Unable to dispatch Admin Email OTP.'));
+  }
+  return result;
+}
+
+export async function verifyAdminEmailOtp(opts: {
+  email: string;
+  code: string;
+  ipAddress?: string;
+  userAgent?: string;
+}): Promise<Record<string, any>> {
+  await Promise.all([ensureAdminSchema(), ensureAuthSchema()]);
+  const normalizedEmail = normalizeEmailOptional(opts.email);
+  if (!normalizedEmail) {
+    throw new HttpError(400, 'Administrator email is required.');
+  }
+  const check = await verifyOtpRecord(normalizedEmail, opts.code, 'email');
+  if (!check.ok) {
+    throw new HttpError(check.httpStatus, check.error);
+  }
+
+  return withConnection(async (conn) => {
+    const user = await queryOne(
+      conn,
+      `SELECT uid, email, name, role, admin_role, account_status, totp_secret, is_2fa_enabled
+       FROM users
+       WHERE LOWER(email) = ? AND role = 'admin'
+       LIMIT 1;`,
+      [normalizedEmail]
+    );
+    if (!user) {
+      throw new HttpError(403, 'Administrator account not found.');
+    }
+    if ((user.account_status || 'active') !== 'active') {
+      throw new HttpError(403, 'This admin account is suspended.');
+    }
+
+    const adminRole = String(user.admin_role || 'super_admin');
+    if (Boolean(user.is_2fa_enabled) && user.totp_secret) {
+      const challengeToken = create2faChallengeToken(user);
+      return {
+        success: true,
+        requires2fa: true,
+        challengeToken,
+        message: 'Email OTP verified. Enter your 6-digit authenticator code to complete sign-in.',
+      };
+    }
+
+    await executeStmt(
+      conn,
+      'UPDATE users SET is_email_verified = 1, last_login_at = NOW() WHERE uid = ?;',
+      [user.uid]
+    );
+    const perms = await loadPermissionsForRole(conn, adminRole);
+    await writeAdminAuditLog(conn, {
+      admin: null,
+      actorUserId: String(user.uid),
+      actorRole: adminRole,
+      action: 'ADMIN_LOGIN_EMAIL_OTP',
+      targetType: 'user',
+      targetId: String(user.uid),
+      afterState: { method: 'email_otp' },
       ipAddress: opts.ipAddress || 'unknown',
       userAgent: opts.userAgent || '',
     });

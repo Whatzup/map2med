@@ -15,6 +15,7 @@ import {
   withConnection,
 } from '../db.ts';
 import { strParam, strQuery } from '../algorithms.ts';
+import { requireAuth, requireProviderSelfOrAdmin, requireRole } from '../middleware/rbac.ts';
 import * as bookingService from '../services/bookingService.ts';
 import * as dispatchService from '../services/dispatchService.ts';
 
@@ -39,7 +40,7 @@ function bodyObj(req: Request): Record<string, any> {
   return req.body && typeof req.body === 'object' ? req.body : {};
 }
 
-router.get('/api/v1/tracking/:bookingId', async (req, res) => {
+router.get('/api/v1/tracking/:bookingId', requireAuth(), async (req, res) => {
   setNoStore(res);
   const bookingId = strParam(req.params.bookingId);
   try {
@@ -160,7 +161,7 @@ async function handleGetEligibleProviders(req: Request, res: Response) {
 router.get('/api/v1/providers/eligible', handleGetEligibleProviders);
 router.get('/api/providers/eligible', handleGetEligibleProviders);
 
-router.post('/api/v1/bookings/:bookingId/request-provider', async (req, res) => {
+router.post('/api/v1/bookings/:bookingId/request-provider', requireRole(['patient', 'admin']), async (req, res) => {
   const bookingId = strParam(req.params.bookingId);
   const payload = bodyObj(req);
   const providerId = payload.providerId;
@@ -193,7 +194,7 @@ router.post('/api/v1/bookings/:bookingId/request-provider', async (req, res) => 
   }
 });
 
-router.get('/api/v1/bookings/:bookingId/request-status', async (req, res) => {
+router.get('/api/v1/bookings/:bookingId/request-status', requireAuth(), async (req, res) => {
   setNoStore(res);
   const bookingId = strParam(req.params.bookingId);
   await dispatchService.processExpiredDispatches(2000);
@@ -403,7 +404,7 @@ router.get('/api/v1/bookings/:bookingId/request-status', async (req, res) => {
   }
 });
 
-router.post('/api/v1/booking-requests/:requestId/respond', async (req, res) => {
+router.post('/api/v1/booking-requests/:requestId/respond', requireRole(['provider', 'admin']), async (req, res) => {
   const requestId = strParam(req.params.requestId);
   const payload = bodyObj(req);
   const action = String(payload.action || '').toUpperCase();
@@ -428,7 +429,11 @@ router.post('/api/v1/booking-requests/:requestId/respond', async (req, res) => {
   }
 });
 
-router.get('/api/v1/providers/:providerId/incoming-requests', async (req, res) => {
+router.get(
+  '/api/v1/providers/:providerId/incoming-requests',
+  requireRole(['provider', 'admin']),
+  requireProviderSelfOrAdmin((req) => strParam(req.params.providerId)),
+  async (req, res) => {
   setNoStore(res);
   const providerId = strParam(req.params.providerId);
   await dispatchService.processExpiredDispatches(2000);
@@ -475,7 +480,7 @@ router.get('/api/v1/providers/:providerId/incoming-requests', async (req, res) =
   }
 });
 
-router.post('/api/v1/bookings/:bookingId/switch-to-auto', async (req, res) => {
+router.post('/api/v1/bookings/:bookingId/switch-to-auto', requireRole(['patient', 'admin']), async (req, res) => {
   const bookingId = strParam(req.params.bookingId);
   try {
     await withConnection(async (conn) => {
@@ -520,7 +525,7 @@ router.post('/api/v1/bookings/:bookingId/switch-to-auto', async (req, res) => {
   }
 });
 
-router.post('/api/v1/bookings/:bookingId/retry-dispatch', async (req, res) => {
+router.post('/api/v1/bookings/:bookingId/retry-dispatch', requireRole(['patient', 'admin']), async (req, res) => {
   const bookingId = strParam(req.params.bookingId);
   try {
     await withConnection((conn) =>

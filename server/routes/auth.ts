@@ -1,11 +1,44 @@
+import crypto from 'crypto';
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import type { Request, Response } from 'express';
 
 import { NO_STORE_HEADERS } from '../config.ts';
 import { strParam, strQuery } from '../algorithms.ts';
+import {
+  requireAuth,
+  requireUserSelfOrAdmin,
+} from '../middleware/rbac.ts';
+import type { AuthRequest } from '../middleware/rbac.ts';
 import * as authService from '../services/authService.ts';
+import { recordWhatsAppWebhookStatuses } from '../services/whatsappService.ts';
+import { attachAuthCookie, clearAuthCookie } from '../utils/authHelpers.ts';
 
 const router = express.Router();
+
+const otpLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { xForwardedForHeader: false },
+  message: {
+    success: false,
+    error: 'Too many OTP requests. Please wait 10 minutes before requesting another code.',
+  },
+});
+
+const authAttemptLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: { xForwardedForHeader: false },
+  message: {
+    success: false,
+    error: 'Too many authentication attempts. Please try again in 15 minutes.',
+  },
+});
 
 function setNoStore(res: Response): void {
   for (const [k, v] of Object.entries(NO_STORE_HEADERS)) {
@@ -26,62 +59,108 @@ function bodyObj(req: Request): Record<string, any> {
   return req.body && typeof req.body === 'object' ? req.body : {};
 }
 
-router.post('/api/users/sync', async (req, res) => {
-  const payload = bodyObj(req);
-  if (!payload.uid || !payload.email) {
-    return res.status(400).json({ detail: 'UID and email required' });
-  }
+function reqMeta(req: Request) {
+  return {
+    ipAddress: req.ip || 'web-client',
+    userAgent: String(req.headers['user-agent'] || 'Map2Medic-Web'),
+  };
+}
+
+// Public Auth Capabilities (no secrets exposed)
+router.get('/api/auth/capabilities', (_req, res) => {
+  setNoStore(res);
+  return res.json({
+    success: true,
+    capabilities: authService.getAuthCapabilities(),
+  });
+});
+
+// Authenticated Current Session Endpoint
+router.get('/api/auth/me', requireAuth(), async (req: AuthRequest, res: Response) => {
   try {
-    const user = await authService.syncOrRegisterUser(payload);
-    return res.json(user);
+    const user = await authService.getCurrentAuthenticatedUser(req.user!.uid);
+    if (!user) {
+      setNoStore(res);
+      return res.status(401).json({ success: false, error: 'Session user no longer exists.' });
+    }
+    setNoStore(res);
+    return res.json({ success: true, user });
   } catch (err) {
     return sendDbUnavailable(res, err);
   }
 });
 
-router.post('/api/auth/register', async (req, res) => {
-  const payload = bodyObj(req);
-  if (!payload.name || !payload.email) {
-    return res.status(400).json({ detail: 'Full name and email are required' });
-  }
-  try {
-    const result = await authService.syncOrRegisterUser(payload);
-    setNoStore(res);
-    return res.status(201).json(result);
-  } catch (err) {
-    return sendDbUnavailable(res, err);
-  }
-});
-
-router.post('/api/auth/signup', async (req, res) => {
+// Signup (Patient & Provider ONLY — admin self-assignment blocked)
+async function handleSignup(req: Request, res: Response) {
   const payload = bodyObj(req);
   try {
-    const result = await authService.signupUser(payload);
+    const result = await authService.signupUser(payload, reqMeta(req));
     setNoStore(res);
+    if (result.success && result.token) {
+      attachAuthCookie(req, res, String(result.token));
+    }
     return res.status(Number(result.httpStatus || 201)).json(result);
   } catch (err) {
     return sendDbUnavailable(res, err);
   }
-});
+}
 
-router.post('/api/auth/login/password', async (req, res) => {
+router.post('/api/auth/signup', authAttemptLimiter, handleSignup);
+router.post('/api/auth/register', authAttemptLimiter, handleSignup);
+
+// Legacy user sync restricted to verified Firebase ID Token
+router.post('/api/users/sync', authAttemptLimiter, async (req, res) => {
   const payload = bodyObj(req);
+  if (!payload.idToken) {
+    setNoStore(res);
+    return res.status(401).json({
+      success: false,
+      error: 'A verified Firebase idToken is required to sync federated user sessions.',
+    });
+  }
   try {
-    const result = await authService.loginWithPassword(
-      String(payload.identifier || ''),
-      String(payload.password || '')
+    const result = await authService.verifyFirebaseTokenAndSyncUser(
+      String(payload.idToken),
+      payload.role ? String(payload.role) : null,
+      reqMeta(req)
     );
     setNoStore(res);
+    if (result.success && result.token) {
+      attachAuthCookie(req, res, String(result.token));
+    }
     return res.status(Number(result.httpStatus || 200)).json(result);
   } catch (err) {
     return sendDbUnavailable(res, err);
   }
 });
 
+// Email or E.164 Mobile Password Login
+router.post('/api/auth/login/password', authAttemptLimiter, async (req, res) => {
+  const payload = bodyObj(req);
+  try {
+    const result = await authService.loginWithPassword(
+      String(payload.identifier || ''),
+      String(payload.password || ''),
+      reqMeta(req)
+    );
+    setNoStore(res);
+    if (result.success && result.token) {
+      attachAuthCookie(req, res, String(result.token));
+    }
+    return res.status(Number(result.httpStatus || 200)).json(result);
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+// Multi-Channel OTP Request (Email SMTP, Meta WhatsApp Cloud API, Firebase/MSG91 SMS)
 async function handleOtpRequest(req: Request, res: Response) {
   const payload = bodyObj(req);
   try {
-    const result = await authService.requestOtp(String(payload.identifier || ''));
+    const result = await authService.requestOtp(
+      String(payload.identifier || ''),
+      payload.channel ? String(payload.channel) : undefined
+    );
     setNoStore(res);
     return res.status(Number(result.httpStatus || 200)).json(result);
   } catch (err) {
@@ -89,16 +168,56 @@ async function handleOtpRequest(req: Request, res: Response) {
   }
 }
 
-router.post('/api/auth/otp/request', handleOtpRequest);
-router.post('/api/auth/otp/send', handleOtpRequest);
+router.post('/api/auth/otp/request', otpLimiter, handleOtpRequest);
+router.post('/api/auth/otp/send', otpLimiter, handleOtpRequest);
 
-router.post('/api/auth/otp/verify', async (req, res) => {
+// Strict 6-digit OTP Verification (Zero Demo Backdoors)
+router.post('/api/auth/otp/verify', authAttemptLimiter, async (req, res) => {
   const payload = bodyObj(req);
   try {
     const result = await authService.verifyOtp(
       String(payload.identifier || ''),
       String(payload.code || ''),
-      payload.role ? String(payload.role) : null
+      payload.role ? String(payload.role) : null,
+      payload.channel ? String(payload.channel) : null,
+      reqMeta(req)
+    );
+    setNoStore(res);
+    if (result.success && result.token) {
+      attachAuthCookie(req, res, String(result.token));
+    }
+    return res.status(Number(result.httpStatus || 200)).json(result);
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+// Firebase ID Token Exchange (Google, Apple & Firebase Phone SMS Auth)
+router.post('/api/auth/firebase/exchange', authAttemptLimiter, async (req, res) => {
+  const payload = bodyObj(req);
+  try {
+    const result = await authService.verifyFirebaseTokenAndSyncUser(
+      String(payload.idToken || ''),
+      payload.role ? String(payload.role) : null,
+      reqMeta(req)
+    );
+    setNoStore(res);
+    if (result.success && result.token) {
+      attachAuthCookie(req, res, String(result.token));
+    }
+    return res.status(Number(result.httpStatus || 200)).json(result);
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+});
+
+// Forgot & Reset Password (OTP-verified)
+router.post('/api/auth/password/forgot', otpLimiter, async (req, res) => {
+  const payload = bodyObj(req);
+  try {
+    const result = await authService.forgotPassword(
+      String(payload.identifier || ''),
+      payload.channel ? String(payload.channel) : undefined
     );
     setNoStore(res);
     return res.status(Number(result.httpStatus || 200)).json(result);
@@ -107,10 +226,15 @@ router.post('/api/auth/otp/verify', async (req, res) => {
   }
 });
 
-router.post('/api/auth/password/forgot', async (req, res) => {
+router.post('/api/auth/password/reset', authAttemptLimiter, async (req, res) => {
   const payload = bodyObj(req);
   try {
-    const result = await authService.forgotPassword(String(payload.identifier || ''));
+    const result = await authService.resetPasswordWithOtp(
+      String(payload.identifier || ''),
+      String(payload.code || ''),
+      String(payload.newPassword || payload.password || ''),
+      payload.channel ? String(payload.channel) : null
+    );
     setNoStore(res);
     return res.status(Number(result.httpStatus || 200)).json(result);
   } catch (err) {
@@ -118,26 +242,60 @@ router.post('/api/auth/password/forgot', async (req, res) => {
   }
 });
 
-router.post('/api/auth/logout', async (req, res) => {
+// Meta WhatsApp Webhook Verification & Delivery Status Tracking
+router.get('/api/auth/whatsapp/webhook', (req: Request, res: Response) => {
+  const mode = String(req.query['hub.mode'] || '');
+  const token = String(req.query['hub.verify_token'] || '');
+  const challenge = String(req.query['hub.challenge'] || '');
+  const expectedToken = (process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || '').trim();
+
+  if (mode === 'subscribe' && expectedToken && token.length === expectedToken.length) {
+    const ok = crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expectedToken));
+    if (ok) {
+      return res.status(200).send(challenge);
+    }
+  }
+  return res.sendStatus(403);
+});
+
+router.post('/api/auth/whatsapp/webhook', async (req: Request, res: Response) => {
+  try {
+    const statuses = req.body?.entry?.[0]?.changes?.[0]?.value?.statuses;
+    if (Array.isArray(statuses)) {
+      await recordWhatsAppWebhookStatuses(statuses);
+    }
+    return res.sendStatus(200);
+  } catch {
+    return res.sendStatus(200); // Acknowledge Meta webhook safely to avoid retry storms
+  }
+});
+
+router.post('/api/auth/logout', async (req: AuthRequest, res: Response) => {
   const payload = bodyObj(req);
   const enrichedPayload = {
     ...payload,
-    ipAddress: req.ip || 'web-client',
-    userAgent: String(req.headers['user-agent'] || 'Map2Medic-Web'),
+    userId: payload.userId || payload.uid || req.user?.uid,
+    ...reqMeta(req),
   };
   try {
     const result = await authService.logoutUser(enrichedPayload);
+    clearAuthCookie(req, res);
     setNoStore(res);
     return res.status(200).json(result);
   } catch (err) {
+    clearAuthCookie(req, res);
     return sendDbUnavailable(res, err);
   }
 });
 
-async function handleGetPatientProfile(req: Request, res: Response) {
-  const uid = strQuery(req.query.uid);
-  const email = strQuery(req.query.email);
-  const phone = strQuery(req.query.phone);
+// Protected Patient Profile & Saved Addresses
+async function handleGetPatientProfile(req: AuthRequest, res: Response) {
+  const uid =
+    req.user?.role === 'admin' && strQuery(req.query.uid)
+      ? strQuery(req.query.uid)
+      : req.user!.uid;
+  const email = req.user?.role === 'admin' ? strQuery(req.query.email) : undefined;
+  const phone = req.user?.role === 'admin' ? strQuery(req.query.phone) : undefined;
   try {
     const profile = await authService.getPatientProfile({ email, phone, uid });
     if (!profile) {
@@ -149,64 +307,92 @@ async function handleGetPatientProfile(req: Request, res: Response) {
   }
 }
 
-router.get('/api/patient/profile', handleGetPatientProfile);
-router.get('/api/users/profile', handleGetPatientProfile);
+router.get('/api/patient/profile', requireAuth(), handleGetPatientProfile);
+router.get('/api/users/profile', requireAuth(), handleGetPatientProfile);
 
-async function handleUpdatePatientProfile(req: Request, res: Response) {
+async function handleUpdatePatientProfile(req: AuthRequest, res: Response) {
   const payload = bodyObj(req);
+  const resolvedTargetUid =
+    req.user?.role === 'admin' && (payload.uid || payload.id)
+      ? String(payload.uid || payload.id)
+      : req.user!.uid;
   try {
-    const result = await authService.updatePatientProfile(payload);
+    const result = await authService.updatePatientProfile({
+      ...payload,
+      uid: resolvedTargetUid,
+      id: resolvedTargetUid,
+    });
     return res.json(result);
   } catch (err) {
     return sendDbUnavailable(res, err);
   }
 }
 
-router.put('/api/patient/profile', handleUpdatePatientProfile);
-router.put('/api/users/profile', handleUpdatePatientProfile);
+router.put('/api/patient/profile', requireAuth(), handleUpdatePatientProfile);
+router.put('/api/users/profile', requireAuth(), handleUpdatePatientProfile);
 
-router.get('/api/users/:uid/addresses', async (req, res) => {
-  const uid = strParam(req.params.uid);
-  try {
-    const addrs = await authService.getUserAddresses(uid);
-    return res.json(addrs);
-  } catch (err) {
-    return sendDbUnavailable(res, err);
+router.get(
+  '/api/users/:uid/addresses',
+  requireAuth(),
+  requireUserSelfOrAdmin((req) => strParam(req.params.uid)),
+  async (req, res) => {
+    const uid = strParam(req.params.uid);
+    try {
+      const addrs = await authService.getUserAddresses(uid);
+      return res.json(addrs);
+    } catch (err) {
+      return sendDbUnavailable(res, err);
+    }
   }
-});
+);
 
-router.post('/api/users/:uid/addresses', async (req, res) => {
-  const uid = strParam(req.params.uid);
-  const payload = bodyObj(req);
-  try {
-    const addr = await authService.addUserAddress(uid, payload);
-    setNoStore(res);
-    return res.status(201).json(addr);
-  } catch (err) {
-    return sendDbUnavailable(res, err);
+router.post(
+  '/api/users/:uid/addresses',
+  requireAuth(),
+  requireUserSelfOrAdmin((req) => strParam(req.params.uid)),
+  async (req, res) => {
+    const uid = strParam(req.params.uid);
+    const payload = bodyObj(req);
+    try {
+      const addr = await authService.addUserAddress(uid, payload);
+      setNoStore(res);
+      return res.status(201).json(addr);
+    } catch (err) {
+      return sendDbUnavailable(res, err);
+    }
   }
-});
+);
 
-router.put('/api/users/:uid/addresses/:addressId/default', async (req, res) => {
-  const uid = strParam(req.params.uid);
-  const addressId = strParam(req.params.addressId);
-  try {
-    const ok = await authService.setDefaultUserAddress(uid, addressId);
-    return res.json({ success: ok });
-  } catch (err) {
-    return sendDbUnavailable(res, err);
+router.put(
+  '/api/users/:uid/addresses/:addressId/default',
+  requireAuth(),
+  requireUserSelfOrAdmin((req) => strParam(req.params.uid)),
+  async (req, res) => {
+    const uid = strParam(req.params.uid);
+    const addressId = strParam(req.params.addressId);
+    try {
+      const ok = await authService.setDefaultUserAddress(uid, addressId);
+      return res.json({ success: ok });
+    } catch (err) {
+      return sendDbUnavailable(res, err);
+    }
   }
-});
+);
 
-router.delete('/api/users/:uid/addresses/:addressId', async (req, res) => {
-  const uid = strParam(req.params.uid);
-  const addressId = strParam(req.params.addressId);
-  try {
-    const ok = await authService.deleteUserAddress(uid, addressId);
-    return res.json({ success: ok });
-  } catch (err) {
-    return sendDbUnavailable(res, err);
+router.delete(
+  '/api/users/:uid/addresses/:addressId',
+  requireAuth(),
+  requireUserSelfOrAdmin((req) => strParam(req.params.uid)),
+  async (req, res) => {
+    const uid = strParam(req.params.uid);
+    const addressId = strParam(req.params.addressId);
+    try {
+      const ok = await authService.deleteUserAddress(uid, addressId);
+      return res.json({ success: ok });
+    } catch (err) {
+      return sendDbUnavailable(res, err);
+    }
   }
-});
+);
 
 export default router;

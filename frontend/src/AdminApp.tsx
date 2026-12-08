@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, RefreshCw, X, XCircle } from 'lucide-react';
-import { adminApi, api } from './api/client';
+import { adminApi, api, setAuthToken } from './api/client';
 import type { AdminPrincipal, AdminTabKey } from './types/admin';
 import { AdminAuthGate } from './components/admin/AdminAuthGate';
 import { AdminLayout } from './components/admin/AdminLayout';
@@ -95,6 +95,7 @@ export default function AdminApp() {
   }, [loadSidebarCounts, refreshSignal]);
 
   const handleAuthenticated = (token: string, principal: AdminPrincipal) => {
+    setAuthToken(token);
     setAdminToken(token);
     setAdminPrincipal(principal);
 
@@ -124,6 +125,8 @@ export default function AdminApp() {
   }, []);
 
   const handleSignOut = () => {
+    adminApi.logout().catch(() => {});
+    setAuthToken(null);
     setAdminToken(null);
     setAdminPrincipal(null);
     setPendingKycCount(0);
@@ -247,7 +250,7 @@ export default function AdminApp() {
               />
             )}
 
-            {activeTab === 'feedback' && <AdminFeedbackTab refreshSignal={refreshSignal} />}
+            {activeTab === 'feedback' && <AdminFeedbackTab token={adminToken} refreshSignal={refreshSignal} />}
 
             {activeTab === 'audit' && (
               <AdminAuditLogsTab

@@ -51,6 +51,16 @@ export function isServiceUnavailableError(err: unknown): boolean {
   return true;
 }
 
+let inMemoryAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryAuthToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
 async function requestJson<T>(
   path: string,
   options?: RequestInit & { noCache?: boolean }
@@ -63,12 +73,19 @@ async function requestJson<T>(
   }
 
   const isFormData = typeof FormData !== 'undefined' && rest.body instanceof FormData;
+  const mergedHeaders: Record<string, string> = {
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+    ...((headers as Record<string, string>) || {}),
+  };
+
+  if (!mergedHeaders.Authorization && !mergedHeaders.authorization && inMemoryAuthToken) {
+    mergedHeaders.Authorization = `Bearer ${inMemoryAuthToken}`;
+  }
+
   const res = await fetch(url, {
+    credentials: 'include',
     ...(noCache ? { cache: 'no-store' as RequestCache } : {}),
-    headers: {
-      ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
-      ...(headers || {}),
-    },
+    headers: mergedHeaders,
     ...rest,
   });
 
@@ -77,6 +94,7 @@ async function requestJson<T>(
     const message =
       data?.error ||
       data?.detail ||
+      data?.message ||
       (res.status === 503
         ? 'Database Connection Error / Service Unavailable'
         : `HTTP ${res.status}`);
@@ -84,6 +102,16 @@ async function requestJson<T>(
   }
 
   return data as T;
+}
+
+export interface AuthCapabilities {
+  emailPassword: boolean;
+  mobilePassword: boolean;
+  emailOtp: boolean;
+  whatsappOtp: boolean;
+  smsProvider: 'firebase' | 'msg91';
+  msg91Configured: boolean;
+  firebaseAdminConfigured: boolean;
 }
 
 export interface TrackingResponse {
@@ -130,8 +158,24 @@ export const api = {
     }),
 
   // Auth & Users
+  getAuthCapabilities: () =>
+    requestJson<{ success: boolean; capabilities: AuthCapabilities }>('/auth/capabilities', {
+      noCache: true,
+    }),
+
+  getMe: () =>
+    requestJson<{ success: boolean; user: Record<string, any> }>('/auth/me', {
+      noCache: true,
+    }),
+
   syncUser: (payload: Record<string, any>) =>
     requestJson<any>('/users/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  signupUser: (payload: Record<string, any>) =>
+    requestJson<any>('/auth/signup', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -142,22 +186,81 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  sendOtp: (identifier: string, role?: UserRole) =>
-    requestJson<{ success: boolean; otp?: string; message?: string }>('/auth/otp/send', {
+  loginWithPassword: (identifier: string, password: string) =>
+    requestJson<any>('/auth/login/password', {
       method: 'POST',
-      body: JSON.stringify({ identifier, role }),
+      body: JSON.stringify({ identifier, password }),
     }),
 
-  verifyOtp: (identifier: string, code: string, role?: UserRole) =>
+  requestOtp: (identifier: string, channel?: 'email' | 'whatsapp' | 'sms') =>
+    requestJson<{
+      success: boolean;
+      channel: 'email' | 'whatsapp' | 'sms';
+      mode: 'server_otp' | 'firebase_client';
+      identifier: string;
+      expiresInSeconds?: number;
+      message?: string;
+    }>('/auth/otp/request', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, channel }),
+    }),
+
+  sendOtp: (identifier: string, role?: UserRole, channel?: 'email' | 'whatsapp' | 'sms') =>
+    requestJson<{
+      success: boolean;
+      channel?: 'email' | 'whatsapp' | 'sms';
+      mode?: 'server_otp' | 'firebase_client';
+      identifier?: string;
+      message?: string;
+    }>('/auth/otp/request', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, role, channel }),
+    }),
+
+  verifyOtp: (
+    identifier: string,
+    code: string,
+    role?: UserRole,
+    channel?: 'email' | 'whatsapp' | 'sms'
+  ) =>
     requestJson<any>('/auth/otp/verify', {
       method: 'POST',
-      body: JSON.stringify({ identifier, code, role }),
+      body: JSON.stringify({ identifier, code, role, channel }),
     }),
 
-  logout: (payload: { userId?: string; providerId?: string; role?: UserRole }) =>
+  exchangeFirebaseToken: (idToken: string, role?: UserRole) =>
+    requestJson<any>('/auth/firebase/exchange', {
+      method: 'POST',
+      body: JSON.stringify({ idToken, role }),
+    }),
+
+  forgotPassword: (identifier: string, channel?: 'email' | 'whatsapp' | 'sms') =>
+    requestJson<{
+      success: boolean;
+      channel: 'email' | 'whatsapp' | 'sms';
+      mode: 'server_otp' | 'firebase_client';
+      identifier: string;
+      message?: string;
+    }>('/auth/password/forgot', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, channel }),
+    }),
+
+  resetPassword: (
+    identifier: string,
+    code: string,
+    newPassword: string,
+    channel?: 'email' | 'whatsapp' | 'sms'
+  ) =>
+    requestJson<{ success: boolean; message?: string }>('/auth/password/reset', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, code, newPassword, channel }),
+    }),
+
+  logout: (payload?: { userId?: string; providerId?: string; role?: UserRole }) =>
     requestJson<{ success: boolean }>('/auth/logout', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify(payload || {}),
     }),
 
   getPatientProfile: (params?: { uid?: string; email?: string; phone?: string }) => {
@@ -588,7 +691,10 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  getAdminAppFeedback: (params?: { role?: 'patient' | 'provider' | 'all'; rating?: number | 'all' }) => {
+  getAdminAppFeedback: (
+    params?: { role?: 'patient' | 'provider' | 'all'; rating?: number | 'all' },
+    token?: string
+  ) => {
     const query = new URLSearchParams();
     if (params?.role && params.role !== 'all') query.set('role', params.role);
     if (params?.rating && params.rating !== 'all') query.set('rating', String(params.rating));
@@ -598,7 +704,10 @@ export const api = {
       total: number;
       averageRating: number | null;
       byRole: { patient: number; provider: number };
-    }>(`/admin/feedback/app${qs ? `?${qs}` : ''}`, { noCache: true });
+    }>(`/admin/feedback/app${qs ? `?${qs}` : ''}`, {
+      noCache: true,
+      ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+    });
   },
 
   // Per-Visit Provider Rating & Review
@@ -656,10 +765,30 @@ export const adminApi = {
       body: JSON.stringify(payload),
     }),
 
+  requestEmailOtp: (email: string) =>
+    requestJson<{ success: boolean; channel?: string; identifier?: string; message?: string }>(
+      '/admin/auth/otp/request',
+      {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      }
+    ),
+
+  verifyEmailOtp: (email: string, code: string) =>
+    requestJson<AdminAuthResponse>('/admin/auth/otp/verify', {
+      method: 'POST',
+      body: JSON.stringify({ email, code }),
+    }),
+
   verify2fa: (payload: { challengeToken: string; code: string }) =>
     requestJson<AdminAuthResponse>('/admin/auth/2fa/verify', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  logout: () =>
+    requestJson<{ success: boolean }>('/admin/auth/logout', {
+      method: 'POST',
     }),
 
   getMe: (token: string) => requestAdminJson<AdminPrincipal>('/admin/auth/me', token),

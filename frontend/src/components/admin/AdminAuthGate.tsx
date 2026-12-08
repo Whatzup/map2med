@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, EyeOff, KeyRound, Lock, ShieldCheck, ArrowLeft, CheckCircle2, Copy } from 'lucide-react';
+import {
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  ShieldCheck,
+  ArrowLeft,
+  CheckCircle2,
+  Copy,
+  Mail,
+} from 'lucide-react';
 import { adminApi } from '../../api/client';
 import type { AdminBootstrapStatus, AdminPrincipal } from '../../types/admin';
 
@@ -16,12 +26,20 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
   const [isLoadingStatus, setIsLoadingStatus] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
 
+  // Login mode ('password' | 'otp')
+  const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
+
   // Shared credentials state
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [passcode, setPasscode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
+  // Admin Email OTP challenge state
+  const [otpStep, setOtpStep] = useState<'request' | 'verify'>('request');
+  const [emailOtpCode, setEmailOtpCode] = useState('');
+  const [otpNotice, setOtpNotice] = useState<string | null>(null);
 
   // 2FA challenge state
   const [challengeToken, setChallengeToken] = useState<string | null>(null);
@@ -95,7 +113,7 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
     e.preventDefault();
     setFormError(null);
     if (!email.trim() || !password) {
-      setFormError('Enter both username/email and password.');
+      setFormError('Enter both email/mobile/username and password.');
       return;
     }
     setIsSubmitting(true);
@@ -111,6 +129,55 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
       }
     } catch (err: any) {
       setFormError(err?.message || 'Invalid credentials or suspended account.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleRequestAdminEmailOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    setOtpNotice(null);
+    if (!email.trim() || !email.includes('@')) {
+      setFormError('Enter your registered administrator work email address.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const res = await adminApi.requestEmailOtp(email.trim());
+      setEmailOtpCode('');
+      setOtpStep('verify');
+      setOtpNotice(
+        res?.message || `6-digit verification code sent via Email to ${email.trim()}.`
+      );
+    } catch (err: any) {
+      setFormError(err?.message || 'Unable to send administrator Email OTP.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleVerifyAdminEmailOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    const cleaned = emailOtpCode.replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(cleaned)) {
+      setFormError('Enter the 6-digit verification code sent to your admin email.');
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const res = await adminApi.verifyEmailOtp(email.trim(), cleaned);
+      if (res.requires2fa && res.challengeToken) {
+        setChallengeToken(res.challengeToken);
+        setTotpCode('');
+      } else if (res.accessToken && res.admin) {
+        onAuthenticated(res.accessToken, res.admin);
+      } else {
+        setFormError('Unexpected authentication response from server.');
+      }
+    } catch (err: any) {
+      setFormError(err?.message || 'Invalid or expired Email OTP.');
     } finally {
       setIsSubmitting(false);
     }
@@ -400,7 +467,7 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
             </div>
           </form>
         ) : (
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
+          <div className="space-y-4">
             <div className="space-y-1">
               <p className="text-[11px] font-bold uppercase tracking-wider text-[#084d3e]">
                 Protected Admin Console
@@ -409,8 +476,45 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
                 Sign In to Governance Portal
               </h1>
               <p className="text-xs text-slate-500">
-                Session tokens remain in memory only and all PHI inspections are recorded in the audit ledger.
+                Restricted to authorized administrators via Password or Hostinger Email OTP + TOTP 2FA.
               </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg border border-slate-200">
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginMethod('password');
+                  setOtpStep('request');
+                  setFormError(null);
+                  setOtpNotice(null);
+                }}
+                className={`min-h-[36px] rounded-md text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  loginMethod === 'password'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span>Password</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginMethod('otp');
+                  setOtpStep('request');
+                  setFormError(null);
+                  setOtpNotice(null);
+                }}
+                className={`min-h-[36px] rounded-md text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                  loginMethod === 'otp'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>Email OTP</span>
+              </button>
             </div>
 
             {formError && (
@@ -419,49 +523,127 @@ export const AdminAuthGate: React.FC<AdminAuthGateProps> = ({
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-700">Username or Email</label>
-              <input
-                type="text"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="aijazh@map2medic.com or Aijaz Hajam"
-                className="w-full min-h-[42px] px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:border-[#084d3e]"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="block text-xs font-bold text-slate-700">Password</label>
-              <div className="relative">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Enter admin password"
-                  className="w-full min-h-[42px] px-3 py-2 pr-10 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:border-[#084d3e]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
-                  aria-label="Toggle password visibility"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+            {otpNotice && !formError && (
+              <div className="p-3 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-semibold">
+                {otpNotice}
               </div>
-            </div>
+            )}
 
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="w-full min-h-[44px] bg-[#084d3e] hover:bg-[#063f33] text-white rounded-lg text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
-            >
-              <Lock className="w-4 h-4" />
-              <span>{isSubmitting ? 'Authenticating…' : 'Sign In'}</span>
-            </button>
-          </form>
+            {loginMethod === 'password' ? (
+              <form onSubmit={handleLoginSubmit} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Email, Mobile, or Username
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="admin@map2medic.com or +91..."
+                    className="w-full min-h-[42px] px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:border-[#084d3e]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700">Password</label>
+                  <div className="relative">
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Enter admin password"
+                      className="w-full min-h-[42px] px-3 py-2 pr-10 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:border-[#084d3e]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
+                      aria-label="Toggle password visibility"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full min-h-[44px] bg-[#084d3e] hover:bg-[#063f33] text-white rounded-lg text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>{isSubmitting ? 'Authenticating…' : 'Sign In'}</span>
+                </button>
+              </form>
+            ) : otpStep === 'request' ? (
+              <form onSubmit={handleRequestAdminEmailOtp} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    Registered Admin Work Email
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="admin@map2medic.com"
+                    className="w-full min-h-[42px] px-3 py-2 bg-white border border-slate-300 rounded-lg text-sm text-slate-900 focus:outline-none focus:border-[#084d3e]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="w-full min-h-[44px] bg-[#084d3e] hover:bg-[#063f33] text-white rounded-lg text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+                >
+                  <Mail className="w-4 h-4" />
+                  <span>{isSubmitting ? 'Sending Email OTP…' : 'Send 6-Digit Email OTP'}</span>
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleVerifyAdminEmailOtp} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    6-Digit Email Verification Code
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    autoFocus
+                    required
+                    value={emailOtpCode}
+                    onChange={(e) => setEmailOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="000000"
+                    className="w-full min-h-[48px] px-3 py-2 bg-white border border-slate-300 rounded-lg font-mono-num text-lg font-bold tracking-[0.35em] text-center text-slate-900 focus:outline-none focus:border-[#084d3e]"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOtpStep('request');
+                      setFormError(null);
+                      setOtpNotice(null);
+                    }}
+                    className="min-h-[44px] px-4 border border-slate-200 rounded-lg text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="flex-1 min-h-[44px] bg-[#084d3e] hover:bg-[#063f33] text-white rounded-lg text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-60 cursor-pointer"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    <span>{isSubmitting ? 'Verifying…' : 'Verify & Enter Console'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
         )}
       </div>
 

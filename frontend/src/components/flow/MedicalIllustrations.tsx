@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
 // ============================================================================
 // 0. UNIVERSAL PROGRESSIVE MEDIA THUMBNAIL (SHIMMER + GRACEFUL SVG FALLBACK)
@@ -13,6 +13,7 @@ export interface MediaThumbProps {
   fallbackGradient?: string;
   fallbackIcon?: React.ReactNode;
   style?: React.CSSProperties;
+  priority?: boolean;
 }
 
 export const MediaThumb: React.FC<MediaThumbProps> = ({
@@ -24,37 +25,48 @@ export const MediaThumb: React.FC<MediaThumbProps> = ({
   fallbackGradient = 'from-teal-50 to-emerald-100',
   fallbackIcon,
   style,
+  priority = false,
 }) => {
-  const [loaded, setLoaded] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [loaded, setLoaded] = useState(priority);
   const [hasError, setHasError] = useState(false);
 
   useEffect(() => {
-    setLoaded(false);
     setHasError(false);
-  }, [src]);
+    const el = imgRef.current;
+    if (priority || (el && el.complete && el.naturalWidth > 0)) {
+      setLoaded(true);
+    } else {
+      setLoaded(false);
+    }
+  }, [src, priority]);
 
   return (
     <div
       style={style}
       className={`relative overflow-hidden bg-slate-100 select-none ${aspectClass} ${className}`}
     >
-      {!loaded && !hasError && (
+      {!priority && !loaded && !hasError && (
         <div className="absolute inset-0 skeleton-shimmer" aria-hidden="true" />
       )}
       {!hasError ? (
         <img
+          ref={imgRef}
           src={src}
           alt={alt}
-          loading="lazy"
-          decoding="async"
+          loading={priority ? 'eager' : 'lazy'}
+          decoding={priority ? 'sync' : 'async'}
+          fetchPriority={priority ? 'high' : 'auto'}
           referrerPolicy="no-referrer"
           onLoad={() => setLoaded(true)}
           onError={() => {
             setHasError(true);
             setLoaded(true);
           }}
-          className={`w-full h-full object-cover transition-opacity duration-300 pointer-events-none ${
-            loaded ? 'opacity-100' : 'opacity-0'
+          className={`w-full h-full object-cover pointer-events-none ${
+            priority
+              ? 'opacity-100'
+              : `transition-opacity duration-200 ${loaded ? 'opacity-100' : 'opacity-0'}`
           } ${imgClassName}`}
         />
       ) : (
@@ -97,62 +109,69 @@ interface VisualProps {
   size?: number;
   className?: string;
   fullBleed?: boolean;
+  priority?: boolean;
 }
 
-export const InjectionsCategoryIcon: React.FC<VisualProps> = ({ size = 44, className = '', fullBleed = false }) => (
+export const InjectionsCategoryIcon: React.FC<VisualProps> = ({ size = 44, className = '', fullBleed = false, priority = false }) => (
   <MediaThumb
     src={CARE_IMAGE_ASSETS.nurseIv}
     alt="Nurse Visits & Injections"
+    priority={priority}
     style={fullBleed ? undefined : { width: size, height: size }}
     className={fullBleed ? `w-full h-full ${className}` : `rounded-xl ${className}`}
     fallbackGradient="from-emerald-50 to-teal-100"
   />
 );
 
-export const WoundCareCategoryIcon: React.FC<VisualProps> = ({ size = 44, className = '', fullBleed = false }) => (
+export const WoundCareCategoryIcon: React.FC<VisualProps> = ({ size = 44, className = '', fullBleed = false, priority = false }) => (
   <MediaThumb
     src={CARE_IMAGE_ASSETS.woundDressing}
     alt="Wound & Stitches Care"
+    priority={priority}
     style={fullBleed ? undefined : { width: size, height: size }}
     className={fullBleed ? `w-full h-full ${className}` : `rounded-xl ${className}`}
     fallbackGradient="from-amber-50 to-orange-100"
   />
 );
 
-export const VitalsCategoryIcon: React.FC<VisualProps> = ({ size = 44, className = '', fullBleed = false }) => (
+export const VitalsCategoryIcon: React.FC<VisualProps> = ({ size = 44, className = '', fullBleed = false, priority = false }) => (
   <MediaThumb
     src={CARE_IMAGE_ASSETS.vitalsCheckup}
     alt="Vitals & Checkups"
+    priority={priority}
     style={fullBleed ? undefined : { width: size, height: size }}
     className={fullBleed ? `w-full h-full ${className}` : `rounded-xl ${className}`}
     fallbackGradient="from-sky-50 to-blue-100"
   />
 );
 
-export const LabTestsCategoryIcon: React.FC<VisualProps> = ({ size = 44, className = '', fullBleed = false }) => (
+export const LabTestsCategoryIcon: React.FC<VisualProps> = ({ size = 44, className = '', fullBleed = false, priority = false }) => (
   <MediaThumb
     src={CARE_IMAGE_ASSETS.labDiagnostics}
     alt="Lab Tests & Diagnostics"
+    priority={priority}
     style={fullBleed ? undefined : { width: size, height: size }}
     className={fullBleed ? `w-full h-full ${className}` : `rounded-xl ${className}`}
     fallbackGradient="from-cyan-50 to-teal-100"
   />
 );
 
-export const PhysioCategoryIcon: React.FC<VisualProps> = ({ size = 44, className = '', fullBleed = false }) => (
+export const PhysioCategoryIcon: React.FC<VisualProps> = ({ size = 44, className = '', fullBleed = false, priority = false }) => (
   <MediaThumb
     src={CARE_IMAGE_ASSETS.physioRehab}
     alt="Physiotherapy & Rehab"
+    priority={priority}
     style={fullBleed ? undefined : { width: size, height: size }}
     className={fullBleed ? `w-full h-full ${className}` : `rounded-xl ${className}`}
     fallbackGradient="from-teal-50 to-emerald-100"
   />
 );
 
-export const ElderCareCategoryIcon: React.FC<VisualProps> = ({ size = 44, className = '', fullBleed = false }) => (
+export const ElderCareCategoryIcon: React.FC<VisualProps> = ({ size = 44, className = '', fullBleed = false, priority = false }) => (
   <MediaThumb
     src={CARE_IMAGE_ASSETS.elderBedside}
     alt="Elder Care & Attendants"
+    priority={priority}
     style={fullBleed ? undefined : { width: size, height: size }}
     className={fullBleed ? `w-full h-full ${className}` : `rounded-xl ${className}`}
     fallbackGradient="from-amber-50 to-yellow-100"

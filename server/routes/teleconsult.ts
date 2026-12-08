@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 
 import { NO_STORE_HEADERS } from '../config.ts';
 import { strParam } from '../algorithms.ts';
+import { requireAuth, requireRole } from '../middleware/rbac.ts';
 import * as teleconsultService from '../services/teleconsultService.ts';
 
 const router = express.Router();
@@ -17,7 +18,7 @@ function bodyObj(req: Request): Record<string, any> {
   return req.body && typeof req.body === 'object' ? req.body : {};
 }
 
-router.post('/api/teleconsult/sessions', async (req, res) => {
+router.post('/api/teleconsult/sessions', requireAuth(), async (req, res) => {
   setNoStore(res);
   const payload = bodyObj(req);
   const bookingId = payload.bookingId || payload.booking_id;
@@ -39,7 +40,7 @@ router.post('/api/teleconsult/sessions', async (req, res) => {
   }
 });
 
-router.get('/api/teleconsult/sessions/booking/:bookingId', async (req, res) => {
+router.get('/api/teleconsult/sessions/booking/:bookingId', requireAuth(), async (req, res) => {
   setNoStore(res);
   const bookingId = strParam(req.params.bookingId);
   try {
@@ -56,7 +57,7 @@ router.get('/api/teleconsult/sessions/booking/:bookingId', async (req, res) => {
   }
 });
 
-router.patch('/api/teleconsult/sessions/:sessionId/start', async (req, res) => {
+router.patch('/api/teleconsult/sessions/:sessionId/start', requireRole(['provider', 'admin']), async (req, res) => {
   setNoStore(res);
   const sessionId = strParam(req.params.sessionId);
   try {
@@ -70,7 +71,7 @@ router.patch('/api/teleconsult/sessions/:sessionId/start', async (req, res) => {
   }
 });
 
-router.patch('/api/teleconsult/sessions/:sessionId/complete', async (req, res) => {
+router.patch('/api/teleconsult/sessions/:sessionId/complete', requireRole(['provider', 'admin']), async (req, res) => {
   setNoStore(res);
   const sessionId = strParam(req.params.sessionId);
   const payload = bodyObj(req);

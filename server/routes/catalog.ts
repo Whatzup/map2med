@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 import { NO_STORE_HEADERS } from '../config.ts';
 import { withConnection } from '../db.ts';
 import { strParam, strQuery } from '../algorithms.ts';
+import { requireProviderSelfOrAdmin, requireRole } from '../middleware/rbac.ts';
 import * as catalogService from '../services/catalogService.ts';
 import * as dispatchService from '../services/dispatchService.ts';
 
@@ -58,7 +59,7 @@ async function handleGetService(req: Request, res: Response) {
 router.get('/api/services/:serviceId', handleGetService);
 router.get('/api/v1/services/:serviceId', handleGetService);
 
-router.post('/api/services', async (req, res) => {
+router.post('/api/services', requireRole(['admin']), async (req, res) => {
   try {
     const created = await catalogService.insertService(bodyObj(req));
     setNoStore(res);
@@ -68,7 +69,7 @@ router.post('/api/services', async (req, res) => {
   }
 });
 
-router.put('/api/services/:serviceId/pricing', async (req, res) => {
+router.put('/api/services/:serviceId/pricing', requireRole(['admin']), async (req, res) => {
   const serviceId = strParam(req.params.serviceId);
   const payload = bodyObj(req);
   try {
@@ -84,7 +85,7 @@ router.put('/api/services/:serviceId/pricing', async (req, res) => {
   }
 });
 
-router.delete('/api/services/:serviceId', async (req, res) => {
+router.delete('/api/services/:serviceId', requireRole(['admin']), async (req, res) => {
   const serviceId = strParam(req.params.serviceId);
   try {
     const result = await catalogService.deleteService(serviceId);
@@ -188,21 +189,26 @@ router.get('/api/v1/specialists', async (req, res) => {
   }
 });
 
-router.patch('/api/providers/:providerId/availability', async (req, res) => {
-  const providerId = strParam(req.params.providerId);
-  const payload = bodyObj(req);
-  try {
-    const updated = await catalogService.toggleProviderAvailability(
-      providerId,
-      Boolean(payload.isAvailable)
-    );
-    return res.json(updated);
-  } catch (err) {
-    return sendDbUnavailable(res, err);
+router.patch(
+  '/api/providers/:providerId/availability',
+  requireRole(['provider', 'admin']),
+  requireProviderSelfOrAdmin((req) => strParam(req.params.providerId)),
+  async (req, res) => {
+    const providerId = strParam(req.params.providerId);
+    const payload = bodyObj(req);
+    try {
+      const updated = await catalogService.toggleProviderAvailability(
+        providerId,
+        Boolean(payload.isAvailable)
+      );
+      return res.json(updated);
+    } catch (err) {
+      return sendDbUnavailable(res, err);
+    }
   }
-});
+);
 
-router.patch('/api/provider-documents/:docId/verify', async (req, res) => {
+router.patch('/api/provider-documents/:docId/verify', requireRole(['admin']), async (req, res) => {
   const docId = strParam(req.params.docId);
   const payload = bodyObj(req);
   try {
@@ -217,57 +223,77 @@ router.patch('/api/provider-documents/:docId/verify', async (req, res) => {
   }
 });
 
-router.patch('/api/providers/:providerId/profile', async (req, res) => {
-  const providerId = strParam(req.params.providerId);
-  try {
-    const updated = await catalogService.updateProviderProfile(providerId, bodyObj(req));
-    return res.json({ success: true, provider: updated });
-  } catch (err) {
-    return sendDbUnavailable(res, err);
+router.patch(
+  '/api/providers/:providerId/profile',
+  requireRole(['provider', 'admin']),
+  requireProviderSelfOrAdmin((req) => strParam(req.params.providerId)),
+  async (req, res) => {
+    const providerId = strParam(req.params.providerId);
+    try {
+      const updated = await catalogService.updateProviderProfile(providerId, bodyObj(req));
+      return res.json({ success: true, provider: updated });
+    } catch (err) {
+      return sendDbUnavailable(res, err);
+    }
   }
-});
+);
 
-router.patch('/api/provider/skills', async (req, res) => {
-  const payload = bodyObj(req);
-  try {
-    const targetBadges = payload.badges || payload.skills || [];
-    const updated = await catalogService.updateProviderProfile(
-      String(payload.providerId || ''),
-      { badges: targetBadges }
-    );
-    return res.json({ success: true, provider: updated });
-  } catch (err) {
-    return sendDbUnavailable(res, err);
+router.patch(
+  '/api/provider/skills',
+  requireRole(['provider', 'admin']),
+  requireProviderSelfOrAdmin((req) => String((req.body && req.body.providerId) || '')),
+  async (req, res) => {
+    const payload = bodyObj(req);
+    try {
+      const targetBadges = payload.badges || payload.skills || [];
+      const updated = await catalogService.updateProviderProfile(
+        String(payload.providerId || ''),
+        { badges: targetBadges }
+      );
+      return res.json({ success: true, provider: updated });
+    } catch (err) {
+      return sendDbUnavailable(res, err);
+    }
   }
-});
+);
 
-router.patch('/api/providers/:providerId/skills', async (req, res) => {
-  const providerId = strParam(req.params.providerId);
-  const payload = bodyObj(req);
-  try {
-    const targetBadges = payload.badges || payload.skills || [];
-    const updated = await catalogService.updateProviderProfile(providerId, {
-      badges: targetBadges,
-    });
-    return res.json({ success: true, provider: updated });
-  } catch (err) {
-    return sendDbUnavailable(res, err);
+router.patch(
+  '/api/providers/:providerId/skills',
+  requireRole(['provider', 'admin']),
+  requireProviderSelfOrAdmin((req) => strParam(req.params.providerId)),
+  async (req, res) => {
+    const providerId = strParam(req.params.providerId);
+    const payload = bodyObj(req);
+    try {
+      const targetBadges = payload.badges || payload.skills || [];
+      const updated = await catalogService.updateProviderProfile(providerId, {
+        badges: targetBadges,
+      });
+      return res.json({ success: true, provider: updated });
+    } catch (err) {
+      return sendDbUnavailable(res, err);
+    }
   }
-});
+);
 
-router.post('/api/providers/:providerId/documents', async (req, res) => {
-  const providerId = strParam(req.params.providerId);
-  const payload = bodyObj(req);
-  try {
-    const doc = await catalogService.addProviderDocument(
-      providerId,
-      String(payload.docType || 'Medical License'),
-      String(payload.fileName || 'Credential_Document.pdf')
-    );
-    return res.status(201).json({ success: true, document: doc });
-  } catch (err) {
-    return sendDbUnavailable(res, err);
+router.post(
+  '/api/providers/:providerId/documents',
+  requireRole(['provider', 'admin']),
+  requireProviderSelfOrAdmin((req) => strParam(req.params.providerId)),
+  async (req, res) => {
+    const providerId = strParam(req.params.providerId);
+    const payload = bodyObj(req);
+    try {
+      const doc = await catalogService.addProviderDocument(
+        providerId,
+        String(payload.docType || 'Medical License'),
+        String(payload.fileName || 'Credential_Document.pdf')
+      );
+      return res.status(201).json({ success: true, document: doc });
+    } catch (err) {
+      return sendDbUnavailable(res, err);
+    }
   }
-});
+);
 
 export default router;

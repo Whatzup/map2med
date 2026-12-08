@@ -4,10 +4,11 @@ import { api } from '../../api/client';
 import type { AppFeedback } from '../../types/carex';
 
 interface AdminFeedbackTabProps {
+  token?: string;
   refreshSignal: number;
 }
 
-export const AdminFeedbackTab: React.FC<AdminFeedbackTabProps> = ({ refreshSignal }) => {
+export const AdminFeedbackTab: React.FC<AdminFeedbackTabProps> = ({ token, refreshSignal }) => {
   const [feedbackList, setFeedbackList] = useState<AppFeedback[]>([]);
   const [stats, setStats] = useState<{
     total: number;
@@ -23,7 +24,7 @@ export const AdminFeedbackTab: React.FC<AdminFeedbackTabProps> = ({ refreshSigna
     setIsLoading(true);
     setError(null);
     try {
-      const res = await api.getAdminAppFeedback({ role: roleFilter, rating: ratingFilter });
+      const res = await api.getAdminAppFeedback({ role: roleFilter, rating: ratingFilter }, token);
       setFeedbackList(Array.isArray(res?.feedback) ? res.feedback : []);
       setStats({
         total: res?.total ?? 0,
@@ -35,7 +36,7 @@ export const AdminFeedbackTab: React.FC<AdminFeedbackTabProps> = ({ refreshSigna
     } finally {
       setIsLoading(false);
     }
-  }, [roleFilter, ratingFilter]);
+  }, [roleFilter, ratingFilter, token]);
 
   useEffect(() => {
     loadFeedback();

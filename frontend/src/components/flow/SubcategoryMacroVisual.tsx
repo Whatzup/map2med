@@ -10,6 +10,7 @@ interface SubcategoryMacroVisualProps {
   category?: string | null;
   title?: string | null;
   className?: string;
+  priority?: boolean;
 }
 
 const MacroSvgBackdrop: React.FC<{
@@ -307,6 +308,7 @@ export const SubcategoryMacroVisual: React.FC<SubcategoryMacroVisualProps> = ({
   category,
   title,
   className = '',
+  priority = false,
 }) => {
   const visual = resolveSubcategoryVisual(serviceId, category, title);
 
@@ -315,6 +317,7 @@ export const SubcategoryMacroVisual: React.FC<SubcategoryMacroVisualProps> = ({
       <MediaThumb
         src={visual.src}
         alt={visual.alt}
+        priority={priority}
         className={`w-full h-full ${className}`}
         fallbackGradient={visual.fallbackGradient}
       />

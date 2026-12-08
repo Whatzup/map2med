@@ -12,6 +12,7 @@ import {
   Lock,
   Menu,
   X,
+  Download,
 } from 'lucide-react';
 import type { AdminPrincipal, AdminTabKey } from '../../types/admin';
 
@@ -226,6 +227,32 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             >
               <Lock className="w-3.5 h-3.5 text-slate-500" />
               <span>Access &amp; Role</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  const res = await fetch('/downloads/Map2Medic_Kanban_Tasks.xlsx', { credentials: 'same-origin' });
+                  if (!res.ok) return;
+                  const blob = await res.blob();
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = 'Map2Medic_Kanban_Tasks.xlsx';
+                  document.body.appendChild(a);
+                  a.click();
+                  a.remove();
+                  URL.revokeObjectURL(url);
+                } catch {
+                  // Ignore download errors
+                }
+              }}
+              className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              title="Download latest task status Excel workbook"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-500" />
+              <span className="hidden sm:inline">Tasks (.xlsx)</span>
             </button>
 
             <button

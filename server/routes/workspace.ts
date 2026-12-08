@@ -8,6 +8,8 @@ import multer from 'multer';
 import { BACKEND_DIR, NO_STORE_HEADERS } from '../config.ts';
 import { queryOne, withConnection } from '../db.ts';
 import { strParam, strQuery } from '../algorithms.ts';
+import { requireAuth, requireRole } from '../middleware/rbac.ts';
+import type { AuthRequest } from '../middleware/rbac.ts';
 import * as catalogService from '../services/catalogService.ts';
 import { NotFoundError } from '../services/catalogService.ts';
 
@@ -80,7 +82,7 @@ router.get('/api/db-status', async (_req, res) => {
   }
 });
 
-router.post('/api/admin/clean-db', async (_req, res) => {
+router.post('/api/admin/clean-db', requireRole(['admin']), async (_req, res) => {
   const envMode = (process.env.ENVIRONMENT || process.env.NODE_ENV || '').trim().toLowerCase();
   const allowProdClean = (process.env.ALLOW_ADMIN_DB_CLEAN || '').trim().toLowerCase() === 'true';
   if (envMode === 'production' && !allowProdClean) {
@@ -109,7 +111,7 @@ router.get('/api/config', async (_req, res) => {
   }
 });
 
-router.put('/api/config', async (req, res) => {
+router.put('/api/config', requireRole(['admin']), async (req, res) => {
   const payload = bodyObj(req);
   const key = payload.key;
   if (!key) {
@@ -125,8 +127,11 @@ router.put('/api/config', async (req, res) => {
   }
 });
 
-router.get('/api/cart', async (req, res) => {
-  const userId = strQuery(req.query.userId, 'usr-1793031809995-fb3ed');
+router.get('/api/cart', requireAuth(), async (req: AuthRequest, res) => {
+  const userId =
+    req.user?.role === 'admin' && strQuery(req.query.userId)
+      ? strQuery(req.query.userId)
+      : req.user!.uid;
   try {
     const items = await catalogService.getCart(userId);
     setNoStore(res);
@@ -136,8 +141,10 @@ router.get('/api/cart', async (req, res) => {
   }
 });
 
-async function handleAddCartItem(req: Request, res: Response) {
-  const payload = bodyObj(req);
+async function handleAddCartItem(req: AuthRequest, res: Response) {
+  const rawPayload = bodyObj(req);
+  const enforcedUid = req.user?.role === 'admin' ? rawPayload.userId || req.user.uid : req.user!.uid;
+  const payload = { ...rawPayload, userId: enforcedUid };
   try {
     const item = await catalogService.addCartItem(payload);
     setNoStore(res);
@@ -155,16 +162,19 @@ async function handleAddCartItem(req: Request, res: Response) {
   }
 }
 
-router.post('/api/cart', handleAddCartItem);
-router.post('/api/cart/items', handleAddCartItem);
+router.post('/api/cart', requireAuth(), handleAddCartItem);
+router.post('/api/cart/items', requireAuth(), handleAddCartItem);
 
-router.patch('/api/cart/items/:itemId', async (req, res) => {
+router.patch('/api/cart/items/:itemId', requireAuth(), async (req: AuthRequest, res) => {
   const itemId = strParam(req.params.itemId);
   const payload = bodyObj(req);
   const queryUserId = strQuery(req.query.userId);
   const delta = payload.delta;
   const quantity = payload.quantity;
-  const resolvedUserId = String(payload.userId || payload.user_id || queryUserId || '').trim() || null;
+  const resolvedUserId =
+    req.user?.role === 'admin'
+      ? String(payload.userId || payload.user_id || queryUserId || req.user.uid).trim()
+      : req.user!.uid;
 
   try {
     const updated = await catalogService.updateCartItemQuantity(itemId, {
@@ -184,9 +194,10 @@ router.patch('/api/cart/items/:itemId', async (req, res) => {
   }
 });
 
-router.delete('/api/cart/items/:itemId', async (req, res) => {
+router.delete('/api/cart/items/:itemId', requireAuth(), async (req: AuthRequest, res) => {
   const itemId = strParam(req.params.itemId);
-  const userId = strQuery(req.query.userId) || null;
+  const userId =
+    req.user?.role === 'admin' ? strQuery(req.query.userId) || req.user.uid : req.user!.uid;
   try {
     const result = await catalogService.removeCartItem(itemId, userId);
     setNoStore(res);
@@ -196,8 +207,11 @@ router.delete('/api/cart/items/:itemId', async (req, res) => {
   }
 });
 
-router.delete('/api/cart', async (req, res) => {
-  const userId = strQuery(req.query.userId, 'usr-1793031809995-fb3ed');
+router.delete('/api/cart', requireAuth(), async (req: AuthRequest, res) => {
+  const userId =
+    req.user?.role === 'admin' && strQuery(req.query.userId)
+      ? strQuery(req.query.userId)
+      : req.user!.uid;
   try {
     const result = await catalogService.clearCart(userId);
     setNoStore(res);
@@ -223,7 +237,7 @@ router.get('/api/providers/:providerId/reviews', async (req, res) => {
   }
 });
 
-router.post('/api/reviews', async (req, res) => {
+router.post('/api/reviews', requireRole(['patient', 'admin']), async (req, res) => {
   const payload = bodyObj(req);
   try {
     const review = await catalogService.createReview(payload);
@@ -238,7 +252,7 @@ router.post('/api/reviews', async (req, res) => {
   }
 });
 
-router.get('/api/patients/:patientId/prescriptions', async (req, res) => {
+router.get('/api/patients/:patientId/prescriptions', requireAuth(), async (req, res) => {
   const patientId = strParam(req.params.patientId);
   try {
     const prescriptions = await catalogService.getPrescriptions(patientId);
@@ -249,7 +263,7 @@ router.get('/api/patients/:patientId/prescriptions', async (req, res) => {
   }
 });
 
-router.post('/api/patients/:patientId/prescriptions', async (req, res) => {
+router.post('/api/patients/:patientId/prescriptions', requireAuth(), async (req, res) => {
   const patientId = strParam(req.params.patientId);
   const payload = bodyObj(req);
   try {
@@ -265,7 +279,7 @@ router.post('/api/patients/:patientId/prescriptions', async (req, res) => {
   }
 });
 
-router.post('/api/prescriptions', async (req, res) => {
+router.post('/api/prescriptions', requireAuth(), async (req, res) => {
   const payload = bodyObj(req);
   try {
     const prescription = await catalogService.createPrescription(payload);
@@ -280,7 +294,7 @@ router.post('/api/prescriptions', async (req, res) => {
   }
 });
 
-router.post('/api/prescriptions/upload', upload.single('file'), async (req, res) => {
+router.post('/api/prescriptions/upload', requireAuth(), upload.single('file'), async (req, res) => {
   try {
     const file = req.file;
     if (!file) {
@@ -338,7 +352,7 @@ router.post('/api/prescriptions/upload', upload.single('file'), async (req, res)
   }
 });
 
-router.get('/api/patients/:patientId/vitals', async (req, res) => {
+router.get('/api/patients/:patientId/vitals', requireAuth(), async (req, res) => {
   const patientId = strParam(req.params.patientId);
   try {
     const vitals = await catalogService.getVitalsHistory(patientId);
@@ -349,7 +363,7 @@ router.get('/api/patients/:patientId/vitals', async (req, res) => {
   }
 });
 
-router.get('/api/vitals', async (req, res) => {
+router.get('/api/vitals', requireAuth(), async (req, res) => {
   const patientId = strQuery(req.query.patient_id) || strQuery(req.query.patientId);
   if (!patientId) {
     setNoStore(res);
@@ -364,7 +378,7 @@ router.get('/api/vitals', async (req, res) => {
   }
 });
 
-router.post('/api/vitals', async (req, res) => {
+router.post('/api/vitals', requireRole(['provider', 'admin']), async (req, res) => {
   const payload = bodyObj(req);
   try {
     const vitals = await catalogService.recordVitals(payload);
@@ -379,7 +393,7 @@ router.post('/api/vitals', async (req, res) => {
   }
 });
 
-router.get('/api/providers/:providerId/schedules', async (req, res) => {
+router.get('/api/providers/:providerId/schedules', requireRole(['provider', 'admin']), async (req, res) => {
   const providerId = strParam(req.params.providerId);
   try {
     const schedules = await catalogService.getSchedules(providerId);
@@ -389,7 +403,7 @@ router.get('/api/providers/:providerId/schedules', async (req, res) => {
   }
 });
 
-router.post('/api/schedules', async (req, res) => {
+router.post('/api/schedules', requireRole(['provider', 'admin']), async (req, res) => {
   const payload = bodyObj(req);
   try {
     const schedule = await catalogService.updateSchedule(payload);
@@ -399,7 +413,7 @@ router.post('/api/schedules', async (req, res) => {
   }
 });
 
-router.get('/api/providers/:providerId/payouts', async (req, res) => {
+router.get('/api/providers/:providerId/payouts', requireRole(['provider', 'admin']), async (req, res) => {
   const providerId = strParam(req.params.providerId);
   try {
     const payouts = await catalogService.getPayouts(providerId);
@@ -409,7 +423,7 @@ router.get('/api/providers/:providerId/payouts', async (req, res) => {
   }
 });
 
-router.post('/api/payouts', async (req, res) => {
+router.post('/api/payouts', requireRole(['provider', 'admin']), async (req, res) => {
   const payload = bodyObj(req);
   try {
     const payout = await catalogService.createPayout(payload);
@@ -420,7 +434,7 @@ router.post('/api/payouts', async (req, res) => {
   }
 });
 
-router.get('/api/bookings/:bookingId/messages', async (req, res) => {
+router.get('/api/bookings/:bookingId/messages', requireAuth(), async (req, res) => {
   const bookingId = strParam(req.params.bookingId);
   try {
     const messages = await catalogService.getMessages(bookingId);
@@ -430,7 +444,7 @@ router.get('/api/bookings/:bookingId/messages', async (req, res) => {
   }
 });
 
-router.post('/api/messages', async (req, res) => {
+router.post('/api/messages', requireAuth(), async (req, res) => {
   const payload = bodyObj(req);
   try {
     const message = await catalogService.sendMessage(payload);
@@ -441,7 +455,7 @@ router.post('/api/messages', async (req, res) => {
   }
 });
 
-router.get('/api/users/:userId/notifications', async (req, res) => {
+router.get('/api/users/:userId/notifications', requireAuth(), async (req, res) => {
   const userId = strParam(req.params.userId);
   try {
     const notifications = await catalogService.getNotifications(userId);
@@ -452,7 +466,7 @@ router.get('/api/users/:userId/notifications', async (req, res) => {
   }
 });
 
-router.post('/api/notifications', async (req, res) => {
+router.post('/api/notifications', requireAuth(), async (req, res) => {
   const payload = bodyObj(req);
   try {
     const notification = await catalogService.createNotification(payload);
@@ -463,7 +477,7 @@ router.post('/api/notifications', async (req, res) => {
   }
 });
 
-router.patch('/api/notifications/:notifId/read', async (req, res) => {
+router.patch('/api/notifications/:notifId/read', requireAuth(), async (req, res) => {
   const notifId = strParam(req.params.notifId);
   try {
     const notification = await catalogService.markNotificationRead(notifId);
@@ -473,7 +487,7 @@ router.patch('/api/notifications/:notifId/read', async (req, res) => {
   }
 });
 
-router.patch('/api/users/:userId/notifications/read-all', async (req, res) => {
+router.patch('/api/users/:userId/notifications/read-all', requireAuth(), async (req, res) => {
   const userId = strParam(req.params.userId);
   try {
     const result = await catalogService.markAllNotificationsRead(userId);
@@ -483,7 +497,7 @@ router.patch('/api/users/:userId/notifications/read-all', async (req, res) => {
   }
 });
 
-router.delete('/api/users/:userId/notifications', async (req, res) => {
+router.delete('/api/users/:userId/notifications', requireAuth(), async (req, res) => {
   const userId = strParam(req.params.userId);
   try {
     const result = await catalogService.clearNotifications(userId);
@@ -512,8 +526,8 @@ async function handlePostAppFeedback(req: Request, res: Response) {
   }
 }
 
-router.post('/api/feedback/app', handlePostAppFeedback);
-router.post('/api/v1/feedback/app', handlePostAppFeedback);
+router.post('/api/feedback/app', requireAuth(), handlePostAppFeedback);
+router.post('/api/v1/feedback/app', requireAuth(), handlePostAppFeedback);
 
 async function handleGetAdminAppFeedback(req: Request, res: Response) {
   const role = strQuery(req.query.role) || null;
@@ -532,7 +546,7 @@ async function handleGetAdminAppFeedback(req: Request, res: Response) {
   }
 }
 
-router.get('/api/admin/feedback/app', handleGetAdminAppFeedback);
-router.get('/api/v1/admin/feedback/app', handleGetAdminAppFeedback);
+router.get('/api/admin/feedback/app', requireRole(['admin']), handleGetAdminAppFeedback);
+router.get('/api/v1/admin/feedback/app', requireRole(['admin']), handleGetAdminAppFeedback);
 
 export default router;

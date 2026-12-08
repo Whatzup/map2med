@@ -90,38 +90,39 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
     switch (catCode) {
       case 'emergency_consult':
       case 'ic_emergency_sos':
-        return <VitalsCategoryIcon fullBleed />;
+        return <VitalsCategoryIcon fullBleed priority />;
       case 'clinical_procedures':
       case 'ic_clinical_proc':
       case 'injections':
-        return <InjectionsCategoryIcon fullBleed />;
+        return <InjectionsCategoryIcon fullBleed priority />;
       case 'daily_attendant':
       case 'ic_daily_care':
       case 'elder':
-        return <ElderCareCategoryIcon fullBleed />;
+        return <ElderCareCategoryIcon fullBleed priority />;
       case 'recovery_physio':
       case 'ic_recovery_physio':
       case 'physio':
-        return <PhysioCategoryIcon fullBleed />;
+        return <PhysioCategoryIcon fullBleed priority />;
       case 'diagnostics_pharmacy':
       case 'ic_diagnostics_addons':
       case 'lab':
-        return <LabTestsCategoryIcon fullBleed />;
+        return <LabTestsCategoryIcon fullBleed priority />;
       case 'wound':
-        return <WoundCareCategoryIcon fullBleed />;
+        return <WoundCareCategoryIcon fullBleed priority />;
       case 'vitals':
-        return <VitalsCategoryIcon fullBleed />;
+        return <VitalsCategoryIcon fullBleed priority />;
       default:
-        return <InjectionsCategoryIcon fullBleed />;
+        return <InjectionsCategoryIcon fullBleed priority />;
     }
   };
 
   // Subcategory Macro Visual Renderer (tight close-up clinical action visuals)
-  const renderProcedureIllustration = (serv?: FlowServiceItem | null) => (
+  const renderProcedureIllustration = (serv?: FlowServiceItem | null, priority = false) => (
     <SubcategoryMacroVisual
       serviceId={serv?.id}
       category={serv?.category}
       title={serv?.title}
+      priority={priority}
     />
   );
 
@@ -250,6 +251,7 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
             <MediaThumb
               src={CARE_IMAGE_ASSETS.nurseIv}
               alt="Registered Nurse Home Care"
+              priority
               aspectClass="aspect-[4/3]"
               className="w-24 sm:w-32 shrink-0 rounded-xl ring-1 ring-white/20 shadow-sm"
             />
@@ -388,7 +390,7 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3">
-              {displayedServices.map((serv) => {
+              {displayedServices.map((serv, idx) => {
                 const cartItem = cartItems.find((c) => c.service.id === serv.id);
                 const qty = cartItem ? cartItem.quantity : 0;
 
@@ -410,7 +412,7 @@ export const Screen1Home: React.FC<Screen1HomeProps> = ({
                     {/* 1:1 Rounded Square Macro Visual */}
                     <div className="w-full aspect-square rounded-2xl overflow-hidden border border-slate-200/90 group-hover:border-teal-600/70 bg-[#f0f7f4] shadow-xs group-hover:shadow-md transition-all duration-200 ease-out active:scale-[0.97]">
                       <div className="w-full h-full transition-transform duration-300 ease-out group-hover:scale-105">
-                        {renderProcedureIllustration(serv)}
+                        {renderProcedureIllustration(serv, idx < 6)}
                       </div>
                     </div>
 
