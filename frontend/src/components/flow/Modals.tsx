@@ -183,26 +183,30 @@ export const AddressModal: React.FC<AddressModalProps> = ({
     const fullAddr = parts.join(', ');
     if (!fullAddr) return;
 
-    const coords = detectedCoords || (await forwardGeocodeAddress([streetArea.trim(), cityPincode.trim()].filter(Boolean).join(', ') || fullAddr));
+    try {
+      const coords = detectedCoords || (await forwardGeocodeAddress([streetArea.trim(), cityPincode.trim()].filter(Boolean).join(', ') || fullAddr));
 
-    const created = await addSavedAddress({
-      label: newLabel,
-      address: fullAddr,
-      landmark: newLandmark.trim(),
-      latitude: coords?.latitude ?? null,
-      longitude: coords?.longitude ?? null,
-      isDefault: savedAddresses.length === 0,
-    });
+      const created = await addSavedAddress({
+        label: newLabel,
+        address: fullAddr,
+        landmark: newLandmark.trim(),
+        latitude: coords?.latitude ?? null,
+        longitude: coords?.longitude ?? null,
+        isDefault: savedAddresses.length === 0,
+      });
 
-    if (onSelectAddress) onSelectAddress(created.address);
-    setFlatBuilding('');
-    setStreetArea('');
-    setCityPincode('');
-    setNewLandmark('');
-    setDetectedCoords(null);
-    setIsAutoFilled(false);
-    setIsAddingNew(false);
-    onClose();
+      if (onSelectAddress && created?.address) onSelectAddress(created.address);
+      setFlatBuilding('');
+      setStreetArea('');
+      setCityPincode('');
+      setNewLandmark('');
+      setDetectedCoords(null);
+      setIsAutoFilled(false);
+      setIsAddingNew(false);
+      onClose();
+    } catch (err: any) {
+      showToast('Save Address Failed', err?.message || 'Unable to save address right now.', 'error');
+    }
   };
 
   return (

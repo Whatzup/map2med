@@ -655,13 +655,8 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (activeRoleRef.current === 'patient') {
         fetchUserCart(patientUser.id);
       }
-    } else {
-      setSavedAddresses([]);
-      setSelectedAddressState(null);
-      setDeliveryAddressState('');
-      if (!isLoggedIn) {
-        setCartItems([]);
-      }
+    } else if (!isLoggedIn) {
+      setCartItems([]);
     }
   }, [isLoggedIn, patientUser?.id, fetchUserAddresses, fetchUserCart]);
 
@@ -691,7 +686,39 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, []);
 
   const addSavedAddress = useCallback(async (newAddr: Omit<SavedAddress, 'id'>) => {
-    const uid = patientUser?.id || 'usr-default';
+    const saveLocally = (): SavedAddress => {
+      const localAddr: SavedAddress = {
+        ...newAddr,
+        id: `addr-local-${Date.now().toString(36)}`,
+      };
+      setSavedAddresses(prev => {
+        const next = [localAddr, ...prev.filter(a => a.address !== localAddr.address)];
+        try {
+          localStorage.setItem('carex_saved_addresses', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+      setSelectedAddress(localAddr);
+      return localAddr;
+    };
+
+    const uid = (patientUser?.id || '').trim();
+    const hasAuthenticatedUser =
+      Boolean(isLoggedInRef.current) &&
+      Boolean(uid) &&
+      uid !== 'usr-default' &&
+      uid !== 'usr-patient-default';
+
+    if (!hasAuthenticatedUser) {
+      const localAddr = saveLocally();
+      showToast(
+        'Location Set',
+        `${localAddr.label || 'Location'} applied for this session. Sign in to save it to your account.`,
+        'success'
+      );
+      return localAddr;
+    }
+
     try {
       const created = await api.addUserAddress(uid, newAddr);
       setSavedAddresses(prev => [created, ...prev.filter(a => a.id !== created.id)]);
@@ -699,6 +726,25 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       showToast('Address Saved', `${created.label || 'Location'} saved to Hostinger MySQL.`, 'success');
       return created;
     } catch (err: any) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        setAuthToken(null);
+        isLoggedInRef.current = false;
+        setIsLoggedInState(false);
+        try {
+          localStorage.removeItem('carex_is_logged_in');
+        } catch {}
+        const localAddr = saveLocally();
+        showToast(
+          'Session Expired',
+          'Location applied locally. Please sign in again to save it to your account.',
+          'warning'
+        );
+        setAuthModalRole(activeRoleRef.current === 'provider' ? 'provider' : 'patient');
+        setAuthModalInitialMode('login');
+        setIsAuthModalOpen(true);
+        return localAddr;
+      }
+
       const msg = err?.message || 'Database Connection Error / Service Unavailable';
       if (isServiceUnavailableError(err)) {
         setIsDbAvailable(false);
