@@ -32,8 +32,8 @@ export const PROJECT_ROOT = findProjectRoot(resolveCurrentDir());
 export const BACKEND_DIR = path.join(PROJECT_ROOT, 'backend');
 
 // Load backend/.env then project root .env (existing OS env vars take precedence)
-dotenv.config({ path: path.join(BACKEND_DIR, '.env'), override: false });
-dotenv.config({ path: path.join(PROJECT_ROOT, '.env'), override: false });
+dotenv.config({ path: path.join(BACKEND_DIR, '.env'), override: false, quiet: true });
+dotenv.config({ path: path.join(PROJECT_ROOT, '.env'), override: false, quiet: true });
 
 export interface MySQLConfig {
   host: string;
