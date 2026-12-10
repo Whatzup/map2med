@@ -3,15 +3,15 @@
   "private": true,
   "version": "2.0.0",
   "type": "module",
-  "main": "server.ts",
+  "main": "server.js",
   "packageManager": "npm@10.9.2",
   "engines": {
     "node": ">=20.19.0"
   },
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build frontend && ./node_modules/.bin/esbuild server.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist-server/server.cjs && node -e \"const fs = require('fs'); fs.cpSync('frontend/dist', 'dist', {recursive: true});\"",
-    "start": "node server.ts --prod",
+    "build": "vite build frontend && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --outfile=dist-server/server.cjs && node -e \"const fs = require('fs'); fs.rmSync('dist', {recursive: true, force: true}); fs.cpSync('frontend/dist', 'dist', {recursive: true});\"",
+    "start": "node server.js",
     "clean": "rm -rf frontend/dist dist dist-server",
     "lint": "./node_modules/.bin/tsc -p frontend/tsconfig.json --noEmit && ./node_modules/.bin/tsc --noEmit --target es2022 --module nodenext --moduleResolution nodenext --allowImportingTsExtensions --skipLibCheck server.ts"
   },
@@ -27,11 +27,13 @@
     "@types/nodemailer": "^8.0.2",
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.1.1",
+    "autoprefixer": "^10.4.21",
     "bcryptjs": "^3.0.3",
     "canvas-confetti": "^1.9.4",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
+    "esbuild": "^0.28.2",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.5",
     "firebase": "^12.19.0",
@@ -46,6 +48,7 @@
     "qrcode": "^1.5.4",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
+    "tailwindcss": "^4.3.3",
     "tsx": "^4.23.15",
     "vite": "^8.3.0",
     "vite-plugin-pwa": "^2.0.0",
@@ -59,9 +62,6 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
-    "autoprefixer": "^10.4.21",
-    "esbuild": "^0.28.2",
-    "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2"
   },
   "overrides": {

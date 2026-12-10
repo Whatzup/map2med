@@ -1,8 +1,10 @@
 import './server/config.ts';
 
+import { execSync } from 'child_process';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express from 'express';
@@ -190,16 +192,60 @@ httpServer.on('upgrade', (request, socket, head) => {
   }
 });
 
+function resolveServerDir(): string {
+  if (typeof __dirname !== 'undefined') {
+    return __dirname;
+  }
+  try {
+    if (import.meta.url) {
+      return path.dirname(fileURLToPath(import.meta.url));
+    }
+  } catch {
+    // ignore
+  }
+  return PROJECT_ROOT;
+}
+
 function resolveDistDir(): string {
-  const frontendDist = path.join(PROJECT_ROOT, 'frontend', 'dist');
-  const rootDist = path.join(PROJECT_ROOT, 'dist');
-  if (fs.existsSync(path.join(frontendDist, 'index.html'))) {
-    return frontendDist;
+  const serverDir = resolveServerDir();
+  const candidates = [
+    path.join(PROJECT_ROOT, 'frontend', 'dist'),
+    path.join(PROJECT_ROOT, 'dist'),
+    path.join(PROJECT_ROOT, 'build'),
+    path.join(process.cwd(), 'frontend', 'dist'),
+    path.join(process.cwd(), 'dist'),
+    path.join(serverDir, '..', 'frontend', 'dist'),
+    path.join(serverDir, '..', 'dist'),
+    path.join(serverDir, 'frontend', 'dist'),
+    path.join(serverDir, 'dist'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(path.join(c, 'index.html'))) {
+      return c;
+    }
   }
-  if (fs.existsSync(path.join(rootDist, 'index.html'))) {
-    return rootDist;
+
+  // If no compiled dist exists, attempt automatic on-the-fly build
+  const primaryDist = candidates[0];
+  try {
+    console.warn('[Server] Frontend build not found. Attempting automatic build via npm run build...');
+    execSync('npm run build', {
+      cwd: PROJECT_ROOT,
+      stdio: 'inherit',
+      timeout: 180000,
+      env: { ...process.env, NODE_ENV: 'production' },
+    });
+    for (const c of candidates) {
+      if (fs.existsSync(path.join(c, 'index.html'))) {
+        console.log(`[Server] Automatic build succeeded: serving from ${c}`);
+        return c;
+      }
+    }
+  } catch (err) {
+    console.error('[Server] Automatic build attempt failed:', err);
   }
-  return frontendDist;
+
+  return primaryDist;
 }
 
 function isAdminPath(reqPath: string): boolean {
@@ -255,12 +301,52 @@ function setupProductionStaticServing(): void {
     }
 
     const htmlName = isAdminPath(reqPath) ? 'admin.html' : 'index.html';
-    const targetFile = path.join(distDir, htmlName);
+    let targetFile = path.join(distDir, htmlName);
+    if (!fs.existsSync(targetFile)) {
+      const freshDist = resolveDistDir();
+      targetFile = path.join(freshDist, htmlName);
+    }
     if (!fs.existsSync(targetFile)) {
       res
         .status(503)
-        .set({ 'Cache-Control': 'no-cache, no-store, must-revalidate' })
-        .send('Frontend build not found. Run npm run build first.');
+        .set({
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'Content-Type': 'text/html; charset=utf-8',
+        })
+        .send(`
+          <!DOCTYPE html>
+          <html lang="en">
+            <head>
+              <meta charset="utf-8">
+              <title>Map2Medic - Build Required</title>
+              <meta name="viewport" content="width=device-width, initial-scale=1">
+              <style>
+                body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f172a; color: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }
+                .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; max-width: 580px; width: 100%; padding: 32px; box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5); }
+                h1 { color: #14b8a6; font-size: 22px; margin-top: 0; }
+                p { color: #94a3b8; font-size: 14px; line-height: 1.6; }
+                .code-box { background: #090d16; border: 1px solid #334155; border-radius: 8px; padding: 12px 16px; font-family: monospace; font-size: 13px; color: #38bdf8; margin: 16px 0; word-break: break-all; }
+                ol { color: #cbd5e1; font-size: 13px; line-height: 1.8; padding-left: 20px; }
+                .btn { display: inline-block; background: #0d9488; color: #fff; text-decoration: none; padding: 10px 20px; border-radius: 8px; font-size: 14px; font-weight: 600; margin-top: 16px; cursor: pointer; }
+                .btn:hover { background: #0f766e; }
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <h1>Frontend Build Required</h1>
+                <p>The Map2Medic Node.js backend and MySQL database are running, but the frontend static assets have not been compiled into <code>frontend/dist</code> yet.</p>
+                <div class="code-box">npm run build</div>
+                <p><strong>To resolve on Hostinger:</strong></p>
+                <ol>
+                  <li>Open <strong>Hostinger hPanel &rarr; Advanced &rarr; SSH / Terminal</strong>.</li>
+                  <li>Run: <code>npm run build</code></li>
+                  <li>Click <strong>Restart</strong> on your Node.js application in Hostinger.</li>
+                </ol>
+                <a class="btn" href="javascript:location.reload()">Reload Page</a>
+              </div>
+            </body>
+          </html>
+        `);
       return;
     }
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');

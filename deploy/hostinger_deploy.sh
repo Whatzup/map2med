@@ -17,7 +17,7 @@ if [ ! -f "$APP_DIR/frontend/dist/index.html" ] || [ ! -f "$APP_DIR/frontend/dis
   if command -v npm >/dev/null 2>&1; then
     echo "[deploy] Building frontend bundles..."
     cd "$APP_DIR"
-    npm ci
+    npm ci || npm install --no-audit
     npm run build
   else
     echo "[deploy] ERROR: frontend/dist not found and npm is not installed on server." >&2
