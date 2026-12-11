@@ -13,6 +13,7 @@ import type { AuthRequest } from '../middleware/rbac.ts';
 import * as authService from '../services/authService.ts';
 import { recordWhatsAppWebhookStatuses } from '../services/whatsappService.ts';
 import { attachAuthCookie, clearAuthCookie } from '../utils/authHelpers.ts';
+import { sendDbUnavailable } from '../utils/httpErrors.ts';
 
 const router = express.Router();
 
@@ -44,15 +45,6 @@ function setNoStore(res: Response): void {
   for (const [k, v] of Object.entries(NO_STORE_HEADERS)) {
     res.setHeader(k, v);
   }
-}
-
-function sendDbUnavailable(res: Response, err: unknown) {
-  setNoStore(res);
-  return res.status(503).json({
-    success: false,
-    error: 'Database Connection Error / Service Unavailable',
-    detail: err instanceof Error ? err.message : String(err),
-  });
 }
 
 function bodyObj(req: Request): Record<string, any> {

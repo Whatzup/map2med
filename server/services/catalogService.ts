@@ -246,64 +246,52 @@ export async function getAllProviders(availableOnly = false): Promise<Record<str
     const provIds = rows.map((p) => String(p.id || '')).filter(Boolean);
     const ph = provIds.map(() => '?').join(', ');
 
-    const [docRows, badgeRows, skillRows, statRows, reviewRows] = await Promise.all([
-      withConnection((c) =>
-        queryAll(
-          c,
-          `SELECT id, provider_id, doc_type, file_name, uploaded_at, status, rejection_reason, expiry_date
-           FROM provider_documents WHERE provider_id IN (${ph}) ORDER BY uploaded_at DESC;`,
-          provIds
-        )
-      ),
-      withConnection((c) =>
-        queryAll(
-          c,
-          `SELECT provider_id, badge_name FROM provider_badges WHERE provider_id IN (${ph}) ORDER BY id ASC;`,
-          provIds
-        )
-      ),
-      withConnection((c) =>
-        queryAll(
-          c,
-          `SELECT ps.provider_id, cs.skill_name
-           FROM provider_skills ps
-           JOIN clinical_skills cs ON ps.skill_id = cs.id
-           WHERE ps.provider_id IN (${ph}) AND ps.is_verified = 1;`,
-          provIds
-        )
-      ),
-      withConnection((c) =>
-        queryAll(
-          c,
-          `SELECT provider_id,
-                  COUNT(*) AS completed_cnt,
-                  COALESCE(SUM(total_amount), 0) AS total_earned
-           FROM bookings
-           WHERE provider_id IN (${ph}) AND status = 'completed'
-           GROUP BY provider_id;`,
-          provIds
-        )
-      ),
-      withConnection((c) =>
-        queryAll(
-          c,
-          `SELECT p.id AS provider_id,
-                  COALESCE(
-                    (SELECT ROUND(AVG(vr.rating), 2) FROM visit_reviews vr WHERE vr.provider_id = p.id),
-                    p.average_rating,
-                    (SELECT ROUND(AVG(r.rating), 2) FROM reviews r JOIN bookings b2 ON r.booking_id = b2.id WHERE b2.provider_id = p.id)
-                  ) AS avg_rating,
-                  GREATEST(
-                    COALESCE(p.total_reviews, 0),
-                    (SELECT COUNT(*) FROM visit_reviews vr WHERE vr.provider_id = p.id),
-                    (SELECT COUNT(*) FROM reviews r JOIN bookings b2 ON r.booking_id = b2.id WHERE b2.provider_id = p.id)
-                  ) AS review_count
-           FROM providers p
-           WHERE p.id IN (${ph});`,
-          provIds
-        )
-      ),
-    ]);
+    const docRows = await queryAll(
+      conn,
+      `SELECT id, provider_id, doc_type, file_name, uploaded_at, status, rejection_reason, expiry_date
+       FROM provider_documents WHERE provider_id IN (${ph}) ORDER BY uploaded_at DESC;`,
+      provIds
+    );
+    const badgeRows = await queryAll(
+      conn,
+      `SELECT provider_id, badge_name FROM provider_badges WHERE provider_id IN (${ph}) ORDER BY id ASC;`,
+      provIds
+    );
+    const skillRows = await queryAll(
+      conn,
+      `SELECT ps.provider_id, cs.skill_name
+       FROM provider_skills ps
+       JOIN clinical_skills cs ON ps.skill_id = cs.id
+       WHERE ps.provider_id IN (${ph}) AND ps.is_verified = 1;`,
+      provIds
+    );
+    const statRows = await queryAll(
+      conn,
+      `SELECT provider_id,
+              COUNT(*) AS completed_cnt,
+              COALESCE(SUM(total_amount), 0) AS total_earned
+       FROM bookings
+       WHERE provider_id IN (${ph}) AND status = 'completed'
+       GROUP BY provider_id;`,
+      provIds
+    );
+    const reviewRows = await queryAll(
+      conn,
+      `SELECT p.id AS provider_id,
+              COALESCE(
+                (SELECT ROUND(AVG(vr.rating), 2) FROM visit_reviews vr WHERE vr.provider_id = p.id),
+                p.average_rating,
+                (SELECT ROUND(AVG(r.rating), 2) FROM reviews r JOIN bookings b2 ON r.booking_id = b2.id WHERE b2.provider_id = p.id)
+              ) AS avg_rating,
+              GREATEST(
+                COALESCE(p.total_reviews, 0),
+                (SELECT COUNT(*) FROM visit_reviews vr WHERE vr.provider_id = p.id),
+                (SELECT COUNT(*) FROM reviews r JOIN bookings b2 ON r.booking_id = b2.id WHERE b2.provider_id = p.id)
+              ) AS review_count
+       FROM providers p
+       WHERE p.id IN (${ph});`,
+      provIds
+    );
 
     const docsByProv: Record<string, Record<string, any>[]> = {};
     for (const dr of docRows) {

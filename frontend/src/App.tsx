@@ -71,9 +71,9 @@ const AppContent: React.FC = () => {
       data-testid="db-down-banner"
       className="bg-rose-600 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-bold shadow-md z-40 border-b border-rose-700"
     >
-      <div className="flex items-center gap-2 min-w-0">
-        <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200" />
-        <span className="truncate">
+      <div className="flex items-start gap-2 min-w-0 flex-1">
+        <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200 mt-0.5" />
+        <span className="break-words">
           {dbError || 'Database Connection Error / Service Unavailable (HTTP 503)'}
         </span>
       </div>

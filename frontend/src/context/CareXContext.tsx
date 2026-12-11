@@ -993,8 +993,33 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         const durFailed = shouldFetchCatalog && durRes.status === 'rejected';
 
         if (!dbHealthOk || provFailed || bookFailed || profileFailed || srvFailed || statsFailed || catFailed || durFailed) {
+          const extractReasonMsg = (r: PromiseSettledResult<any>, label: string): string | null => {
+            if (r.status === 'rejected' && !isAuthRejection(r)) {
+              const reason = r.reason;
+              const msg = reason instanceof Error ? reason.message : String(reason || '');
+              return msg ? `${label}: ${msg}` : `${label} failed`;
+            }
+            return null;
+          };
+          let detailedMsg: string | null = null;
+          if (dbStatusRes.status === 'rejected') {
+            detailedMsg = extractReasonMsg(dbStatusRes, 'DB status');
+          } else if (dbStatusRes.status === 'fulfilled' && dbStatusRes.value?.isDbAvailable !== true) {
+            const v: any = dbStatusRes.value;
+            detailedMsg = v?.detail || v?.error || null;
+          }
+          if (!detailedMsg) {
+            detailedMsg =
+              (srvFailed ? extractReasonMsg(srvRes, 'Services') : null) ||
+              (catFailed ? extractReasonMsg(catRes, 'Categories') : null) ||
+              (durFailed ? extractReasonMsg(durRes, 'Durations') : null) ||
+              (provFailed ? extractReasonMsg(provRes, 'Providers') : null) ||
+              (statsFailed ? extractReasonMsg(statsRes, 'Stats') : null) ||
+              (bookFailed ? extractReasonMsg(bookRes, 'Bookings') : null) ||
+              (profileFailed ? extractReasonMsg(profileRes, 'Profile') : null);
+          }
           setIsDbAvailable(false);
-          setDbError('Database Connection Error / Service Unavailable');
+          setDbError(detailedMsg || 'Database Connection Error / Service Unavailable');
         } else {
           setIsDbAvailable(true);
           setDbError(null);

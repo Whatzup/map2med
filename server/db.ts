@@ -5,6 +5,11 @@ import { MYSQL_CONFIG } from './config.ts';
 export type DbRow = Record<string, any>;
 export type DbConnection = PoolConnection;
 
+const configuredLimit = Number.parseInt(process.env.MYSQL_CONNECTION_LIMIT || '10', 10);
+const connectionLimit = Number.isFinite(configuredLimit)
+  ? Math.max(4, Math.min(20, configuredLimit))
+  : 10;
+
 const pool: Pool = mysql.createPool({
   host: MYSQL_CONFIG.host,
   port: MYSQL_CONFIG.port,
@@ -13,12 +18,13 @@ const pool: Pool = mysql.createPool({
   database: MYSQL_CONFIG.database,
   charset: 'utf8mb4',
   waitForConnections: true,
-  connectionLimit: 20,
-  maxIdle: 10,
+  connectionLimit,
+  maxIdle: Math.min(4, connectionLimit),
   idleTimeout: 60000,
+  queueLimit: 100,
   enableKeepAlive: true,
   keepAliveInitialDelay: 10000,
-  connectTimeout: 6000,
+  connectTimeout: 8000,
 });
 
 const DISCONNECT_CODES = new Set([
@@ -173,7 +179,11 @@ export async function warmUpPool(minConnections = 2): Promise<number> {
       await c.ping();
       conns.push(c);
       opened += 1;
-    } catch {
+    } catch (err) {
+      console.warn(
+        'MySQL warmup connection failed:',
+        err instanceof Error ? err.message : String(err)
+      );
       break;
     }
   }

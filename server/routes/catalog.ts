@@ -7,6 +7,7 @@ import { strParam, strQuery } from '../algorithms.ts';
 import { requireProviderSelfOrAdmin, requireRole } from '../middleware/rbac.ts';
 import * as catalogService from '../services/catalogService.ts';
 import * as dispatchService from '../services/dispatchService.ts';
+import { sendDbUnavailable } from '../utils/httpErrors.ts';
 
 const router = express.Router();
 
@@ -14,15 +15,6 @@ function setNoStore(res: Response): void {
   for (const [k, v] of Object.entries(NO_STORE_HEADERS)) {
     res.setHeader(k, v);
   }
-}
-
-function sendDbUnavailable(res: Response, err: unknown) {
-  setNoStore(res);
-  return res.status(503).json({
-    success: false,
-    error: 'Database Connection Error / Service Unavailable',
-    detail: err instanceof Error ? err.message : String(err),
-  });
 }
 
 function bodyObj(req: Request): Record<string, any> {

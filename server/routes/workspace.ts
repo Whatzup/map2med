@@ -6,12 +6,13 @@ import type { Request, Response } from 'express';
 import multer from 'multer';
 
 import { BACKEND_DIR, NO_STORE_HEADERS } from '../config.ts';
-import { queryOne, withConnection } from '../db.ts';
+import { queryAll, queryOne, withConnection } from '../db.ts';
 import { strParam, strQuery } from '../algorithms.ts';
 import { requireAuth, requireRole } from '../middleware/rbac.ts';
 import type { AuthRequest } from '../middleware/rbac.ts';
 import * as catalogService from '../services/catalogService.ts';
 import { NotFoundError } from '../services/catalogService.ts';
+import { classifyDbError, sendDbUnavailable } from '../utils/httpErrors.ts';
 
 const router = express.Router();
 
@@ -30,15 +31,6 @@ function setNoStore(res: Response): void {
   for (const [k, v] of Object.entries(NO_STORE_HEADERS)) {
     res.setHeader(k, v);
   }
-}
-
-function sendDbUnavailable(res: Response, err: unknown) {
-  setNoStore(res);
-  return res.status(503).json({
-    success: false,
-    error: 'Database Connection Error / Service Unavailable',
-    detail: err instanceof Error ? err.message : String(err),
-  });
 }
 
 function bodyObj(req: Request): Record<string, any> {
@@ -61,22 +53,87 @@ router.get('/api/v1/health', (_req, res) => {
   });
 });
 
+const REQUIRED_CORE_TABLES = [
+  'users',
+  'patients',
+  'providers',
+  'service_categories',
+  'service_pricing',
+  'service_includes',
+  'care_duration_plans',
+  'bookings',
+  'visit_dispatch_attempts',
+  'booking_requests',
+  'provider_live_locations',
+  'provider_documents',
+  'provider_badges',
+  'provider_skills',
+  'clinical_skills',
+  'reviews',
+  'visit_reviews',
+];
+
 router.get('/api/db-status', async (_req, res) => {
   try {
-    const row = await withConnection((conn) => queryOne(conn, 'SELECT 1 AS ok;'));
-    const isOk = Boolean(row && Number(row.ok) === 1);
+    const status = await withConnection(async (conn) => {
+      const row = await queryOne(conn, 'SELECT 1 AS ok;');
+      const isConnected = Boolean(row && Number(row.ok) === 1);
+      if (!isConnected) {
+        return { isConnected: false, missingTables: [] as string[] };
+      }
+      const placeholders = REQUIRED_CORE_TABLES.map(() => '?').join(', ');
+      const tableRows = await queryAll(
+        conn,
+        `SELECT TABLE_NAME AS table_name
+         FROM INFORMATION_SCHEMA.TABLES
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME IN (${placeholders});`,
+        REQUIRED_CORE_TABLES
+      );
+      const present = new Set(tableRows.map((r) => String(r.table_name || '').toLowerCase()));
+      const missingTables = REQUIRED_CORE_TABLES.filter((t) => !present.has(t.toLowerCase()));
+      return { isConnected: true, missingTables };
+    });
+
     setNoStore(res);
-    return res.status(isOk ? 200 : 503).json({
-      isDbAvailable: isOk,
+    if (!status.isConnected) {
+      return res.status(503).json({
+        isDbAvailable: false,
+        error: 'Database Connection Error / Service Unavailable',
+        detail: 'MySQL health ping did not return expected result.',
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    if (status.missingTables.length > 0) {
+      const detail = `Database connected, but required schema tables are missing: ${status.missingTables.join(', ')}. Import backend/schema.sql into Hostinger MySQL.`;
+      console.error(`[Map2Medic DB Status] SCHEMA_MISSING: ${detail}`);
+      return res.status(503).json({
+        isDbAvailable: false,
+        reason: 'SCHEMA_MISSING',
+        missingTables: status.missingTables,
+        error: 'Database Schema Error: Required tables missing (import backend/schema.sql)',
+        detail,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    return res.status(200).json({
+      isDbAvailable: true,
       engine: 'Node.js Express + Hostinger MySQL (/server)',
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
     setNoStore(res);
+    const classified = classifyDbError(err);
+    console.error(
+      `[Map2Medic DB Status] ${classified.code || classified.errno || 'ERR'}: ${classified.detail}`
+    );
     return res.status(503).json({
       isDbAvailable: false,
-      error: 'Database Connection Error / Service Unavailable',
-      detail: err instanceof Error ? err.message : String(err),
+      error: classified.error,
+      detail: classified.detail,
+      ...(classified.code ? { code: classified.code } : {}),
       timestamp: new Date().toISOString(),
     });
   }

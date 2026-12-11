@@ -91,13 +91,19 @@ async function requestJson<T>(
 
   const data = await res.json().catch(() => null);
   if (!res.ok) {
+    const primary = data?.error || data?.message;
+    const detail = data?.detail;
     const message =
-      data?.error ||
-      data?.detail ||
-      data?.message ||
-      (res.status === 503
-        ? 'Database Connection Error / Service Unavailable'
-        : `HTTP ${res.status}`);
+      primary &&
+      detail &&
+      detail !== primary &&
+      primary === 'Database Connection Error / Service Unavailable'
+        ? `${primary}: ${detail}`
+        : primary ||
+          detail ||
+          (res.status === 503
+            ? 'Database Connection Error / Service Unavailable'
+            : `HTTP ${res.status}`);
     throw new ApiError(message, res.status, data);
   }
 

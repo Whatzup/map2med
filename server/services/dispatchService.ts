@@ -284,19 +284,14 @@ export async function batchRedactAndEnrichBookings(
   const addressIds = Array.from(addressIdSet);
   const patientIds = Array.from(patientIdSet);
 
-  const runParallel = async <T>(fn: (c: DbConnection) => Promise<T>): Promise<T> => {
-    try {
-      return await withConnection(fn);
-    } catch {
-      return await fn(conn);
-    }
+  const fetched: Record<string, DbRow[]> = {};
+  const runSeq = async (key: string, fn: (c: DbConnection) => Promise<DbRow[]>) => {
+    fetched[key] = await fn(conn);
   };
-
-  const tasks: Record<string, Promise<DbRow[]>> = {};
 
   if (addressIds.length) {
     const ph = addressIds.map(() => '?').join(', ');
-    tasks.addresses = runParallel((c) =>
+    await runSeq('addresses', (c) =>
       queryAll(
         c,
         `SELECT id, latitude, longitude FROM user_addresses WHERE id IN (${ph}) AND latitude IS NOT NULL AND longitude IS NOT NULL;`,
@@ -307,7 +302,7 @@ export async function batchRedactAndEnrichBookings(
 
   if (patientIds.length) {
     const ph = patientIds.map(() => '?').join(', ');
-    tasks.patient_addresses = runParallel((c) =>
+    await runSeq('patient_addresses', (c) =>
       queryAll(
         c,
         `SELECT p.id AS patient_id, ua.latitude, ua.longitude
@@ -322,7 +317,7 @@ export async function batchRedactAndEnrichBookings(
 
   if (needVitalsIds.length) {
     const ph = needVitalsIds.map(() => '?').join(', ');
-    tasks.vitals = runParallel((c) =>
+    await runSeq('vitals', (c) =>
       queryAll(
         c,
         `SELECT booking_id, blood_pressure_sys, blood_pressure_dia, heart_rate, temperature_c, spo2, glucose_mg_dl, notes, recorded_at
@@ -336,7 +331,7 @@ export async function batchRedactAndEnrichBookings(
 
   if (nonRedactedIds.length) {
     const ph = nonRedactedIds.map(() => '?').join(', ');
-    tasks.otp = runParallel((c) =>
+    await runSeq('otp', (c) =>
       queryAll(
         c,
         `SELECT booking_id, otp_purpose, is_verified, verified_at
@@ -350,7 +345,7 @@ export async function batchRedactAndEnrichBookings(
 
   if (providerIds.length) {
     const ph = providerIds.map(() => '?').join(', ');
-    tasks.providers = runParallel((c) =>
+    await runSeq('providers', (c) =>
       queryAll(
         c,
         `SELECT p.id, p.title, p.avatar, p.experience_years,
@@ -365,7 +360,7 @@ export async function batchRedactAndEnrichBookings(
         providerIds
       )
     );
-    tasks.skills = runParallel((c) =>
+    await runSeq('skills', (c) =>
       queryAll(
         c,
         `SELECT ps.provider_id, cs.skill_name
@@ -375,7 +370,7 @@ export async function batchRedactAndEnrichBookings(
         providerIds
       )
     );
-    tasks.reviews = runParallel((c) =>
+    await runSeq('reviews', (c) =>
       queryAll(
         c,
         `SELECT p.id AS provider_id,
@@ -399,7 +394,7 @@ export async function batchRedactAndEnrichBookings(
   if (options.includeDispatchAttempts && allVisitIds.length) {
     const ph = allVisitIds.map(() => '?').join(', ');
     const targetPid = options.dispatchAttemptsProviderId;
-    tasks.attempts = runParallel((c) =>
+    await runSeq('attempts', (c) =>
       targetPid
         ? queryAll(
             c,
@@ -422,7 +417,7 @@ export async function batchRedactAndEnrichBookings(
 
   if (allVisitIds.length) {
     const ph = allVisitIds.map(() => '?').join(', ');
-    tasks.prescriptions = runParallel((c) =>
+    await runSeq('prescriptions', (c) =>
       queryAll(
         c,
         `SELECT id, booking_id, patient_id, provider_id, medication_name, dosage, frequency, instructions, duration_days, issued_at
@@ -432,7 +427,7 @@ export async function batchRedactAndEnrichBookings(
         allVisitIds
       )
     );
-    tasks.visit_reviews = runParallel((c) =>
+    await runSeq('visit_reviews', (c) =>
       queryAll(
         c,
         `SELECT id, booking_id, patient_id, provider_id, rating, tags, review_text, created_at
@@ -442,11 +437,6 @@ export async function batchRedactAndEnrichBookings(
       )
     );
   }
-
-  const fetchedEntries = await Promise.all(
-    Object.entries(tasks).map(async ([k, p]) => [k, await p] as const)
-  );
-  const fetched: Record<string, DbRow[]> = Object.fromEntries(fetchedEntries);
 
   const vitalsByBooking: Record<string, Record<string, any>> = {};
   for (const vr of fetched.vitals || []) {
