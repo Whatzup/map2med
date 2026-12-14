@@ -5,7 +5,7 @@
  * - US formats (MM/DD/YYYY, MM-DD-YYYY)
  * - Pure 4-digit year (YYYY)
  */
-export const parseFlexibleDate = (dobString?: string): Date | null => {
+export const parseFlexibleDate = (dobString?: string | null): Date | null => {
   if (!dobString || typeof dobString !== 'string') return null;
   const s = dobString.trim();
   if (!s) return null;
@@ -57,7 +57,7 @@ export const parseFlexibleDate = (dobString?: string): Date | null => {
  * Calculates accurate age in years based on the provided Date of Birth string.
  * Returns 0 if invalid or in the future.
  */
-export const calculateAgeFromDob = (dobString?: string): number => {
+export const calculateAgeFromDob = (dobString?: string | null): number => {
   const birthDate = parseFlexibleDate(dobString);
   if (!birthDate) return 0;
 
@@ -75,7 +75,7 @@ export const calculateAgeFromDob = (dobString?: string): number => {
  * Prioritizes DOB calculation, then fallbackAge if positive, else defaultAge.
  */
 export const getDisplayAge = (
-  dobString?: string,
+  dobString?: string | null,
   fallbackAge?: number | null,
   defaultAge = 35
 ): number => {

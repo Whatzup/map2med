@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { X, MapPin, Plus, Check, Navigation, Loader2, Home, Briefcase, Compass } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, MapPin, Plus, Check, Navigation, Loader2, Trash2, Star } from 'lucide-react';
 import { useCareX } from '../../context/CareXContext';
 import { api } from '../../api/client';
 
@@ -8,16 +8,26 @@ interface AddressModalProps {
   onClose: () => void;
   selectedAddress?: string;
   onSelectAddress?: (addr: string) => void;
+  initialAddMode?: boolean;
 }
 
 export const AddressModal: React.FC<AddressModalProps> = ({
   isOpen,
   onClose,
   selectedAddress,
-  onSelectAddress
+  onSelectAddress,
+  initialAddMode = false,
 }) => {
-  const { savedAddresses, selectedAddress: currentSelected, setSelectedAddress, addSavedAddress, showToast } = useCareX();
-  const [isAddingNew, setIsAddingNew] = useState(false);
+  const {
+    savedAddresses,
+    selectedAddress: currentSelected,
+    setSelectedAddress,
+    addSavedAddress,
+    setPrimaryAddress,
+    deleteSavedAddress,
+    showToast,
+  } = useCareX();
+  const [isAddingNew, setIsAddingNew] = useState(Boolean(initialAddMode));
   const [isDetectingLocation, setIsDetectingLocation] = useState(false);
   const [isAutoFilled, setIsAutoFilled] = useState(false);
   const [newLabel, setNewLabel] = useState<'HOME' | 'WORK' | 'OTHER'>('HOME');
@@ -25,7 +35,16 @@ export const AddressModal: React.FC<AddressModalProps> = ({
   const [streetArea, setStreetArea] = useState('');
   const [cityPincode, setCityPincode] = useState('');
   const [newLandmark, setNewLandmark] = useState('');
+  const [makePrimaryOnSave, setMakePrimaryOnSave] = useState(false);
+  const [updatingPrimaryId, setUpdatingPrimaryId] = useState<string | null>(null);
   const [detectedCoords, setDetectedCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setIsAddingNew(Boolean(initialAddMode));
+      setMakePrimaryOnSave(savedAddresses.length === 0);
+    }
+  }, [isOpen, initialAddMode, savedAddresses.length]);
 
   if (!isOpen) return null;
 
@@ -186,13 +205,15 @@ export const AddressModal: React.FC<AddressModalProps> = ({
     try {
       const coords = detectedCoords || (await forwardGeocodeAddress([streetArea.trim(), cityPincode.trim()].filter(Boolean).join(', ') || fullAddr));
 
+      const shouldBePrimary = makePrimaryOnSave || savedAddresses.length === 0;
       const created = await addSavedAddress({
         label: newLabel,
         address: fullAddr,
         landmark: newLandmark.trim(),
         latitude: coords?.latitude ?? null,
         longitude: coords?.longitude ?? null,
-        isDefault: savedAddresses.length === 0,
+        isDefault: shouldBePrimary,
+        isPrimary: shouldBePrimary,
       });
 
       if (onSelectAddress && created?.address) onSelectAddress(created.address);
@@ -200,6 +221,7 @@ export const AddressModal: React.FC<AddressModalProps> = ({
       setStreetArea('');
       setCityPincode('');
       setNewLandmark('');
+      setMakePrimaryOnSave(false);
       setDetectedCoords(null);
       setIsAutoFilled(false);
       setIsAddingNew(false);
@@ -330,6 +352,16 @@ export const AddressModal: React.FC<AddressModalProps> = ({
               />
             </div>
 
+            <label className="flex items-center gap-2 text-xs text-slate-700 font-semibold pt-0.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={makePrimaryOnSave || savedAddresses.length === 0}
+                onChange={(e) => setMakePrimaryOnSave(e.target.checked)}
+                className="w-4 h-4 rounded accent-[#084d3e] cursor-pointer"
+              />
+              <span>Set as Primary Delivery Address</span>
+            </label>
+
             <div className="flex items-center gap-2 pt-1">
               <button
                 type="button"
@@ -366,6 +398,7 @@ export const AddressModal: React.FC<AddressModalProps> = ({
               <>
                 {savedAddresses.map((addr) => {
                   const isSelected = currentSelected?.id === addr.id || selectedAddress === addr.address;
+                  const isPrimary = Boolean(addr.isPrimary || addr.isDefault);
                   return (
                     <div
                       key={addr.id}
@@ -380,16 +413,57 @@ export const AddressModal: React.FC<AddressModalProps> = ({
                           : 'border-slate-200 hover:border-slate-300 bg-white'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="text-[10.5px] font-extrabold uppercase text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md">
-                          {addr.label}
-                        </span>
-                        {isSelected && (
-                          <span className="text-[10px] font-bold text-emerald-800 flex items-center gap-1">
-                            <Check className="w-3 h-3 stroke-[3]" />
-                            <span>Active</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[10.5px] font-extrabold uppercase text-slate-900 bg-slate-100 px-2 py-0.5 rounded-md">
+                            {addr.label}
                           </span>
-                        )}
+                          {isPrimary && (
+                            <span className="text-[10px] font-extrabold text-emerald-900 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-md inline-flex items-center gap-1">
+                              <Star className="w-2.5 h-2.5 fill-emerald-700 text-emerald-700" />
+                              <span>Primary</span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isSelected && (
+                            <span className="text-[10px] font-bold text-emerald-800 flex items-center gap-1">
+                              <Check className="w-3 h-3 stroke-[3]" />
+                              <span>Active</span>
+                            </span>
+                          )}
+                          {!isPrimary && (
+                            <button
+                              type="button"
+                              disabled={updatingPrimaryId === addr.id}
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                setUpdatingPrimaryId(addr.id);
+                                try {
+                                  await setPrimaryAddress(addr.id);
+                                } finally {
+                                  setUpdatingPrimaryId(null);
+                                }
+                              }}
+                              className="px-2 py-0.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-50 text-[10px] font-bold text-emerald-800 cursor-pointer disabled:opacity-60"
+                            >
+                              {updatingPrimaryId === addr.id ? 'Saving...' : 'Make Primary'}
+                            </button>
+                          )}
+                          {savedAddresses.length > 1 && (
+                            <button
+                              type="button"
+                              aria-label="Delete saved address"
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                await deleteSavedAddress(addr.id);
+                              }}
+                              className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <p className="text-xs text-slate-700 font-medium mt-1.5 leading-snug">{addr.address}</p>
                       {addr.landmark && (

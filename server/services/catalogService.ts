@@ -681,8 +681,14 @@ async function resolvePatientRecordId(
   if (patientOrUserId) {
     const prow = await queryOne(
       conn,
-      'SELECT id FROM patients WHERE id = ? OR user_id = ? LIMIT 1;',
-      [patientOrUserId, patientOrUserId]
+      `SELECT id FROM patients
+       WHERE id = ? OR user_id = ?
+       ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END ASC,
+                is_primary_profile DESC,
+                CASE WHEN relationship_to_user = 'self' THEN 0 ELSE 1 END ASC,
+                created_at ASC
+       LIMIT 1;`,
+      [patientOrUserId, patientOrUserId, patientOrUserId]
     );
     if (prow?.id) return String(prow.id);
 
@@ -694,9 +700,9 @@ async function resolvePatientRecordId(
       await executeStmt(
         conn,
         `INSERT INTO patients (id, user_id, relationship_to_user, patient_full_name, emergency_contact_phone, is_primary_profile, created_at)
-         VALUES (?, ?, 'self', ?, ?, 1, NOW())
+         VALUES (?, ?, 'self', ?, NULL, 1, NOW())
          ON DUPLICATE KEY UPDATE user_id = VALUES(user_id);`,
-        [newPatId, urow.uid, urow.name || 'Patient User', urow.phone || '']
+        [newPatId, urow.uid, urow.name || 'Patient']
       );
       return newPatId;
     }
@@ -748,12 +754,19 @@ function formatPrescriptionRow(r: DbRow): Record<string, any> {
   const issuedIso = safeIsoUtc(r.issued_at);
   const [doctor, notes] = extractDoctorAndNotes(r.instructions, r.provider_name);
   const [rawFUrl, rawFName, cleanedNotes] = extractFileUrlAndName(notes);
-  const fUrl = rawFUrl || r.file_url || null;
-  const fName = rawFName || r.file_name || null;
+  const fUrl = r.file_url || rawFUrl || null;
+  const fName = r.file_name || rawFName || null;
+  const relationship = r.relationship_to_user || 'self';
+  const isPrimaryProfile = r.is_primary_profile !== undefined ? Boolean(r.is_primary_profile) : relationship === 'self';
+  const isSelf = isPrimaryProfile || relationship === 'self';
   return {
     id: r.id,
     bookingId: r.booking_id ?? null,
     patientId: r.patient_id,
+    familyMemberId: isSelf ? null : r.patient_id,
+    patientName: r.patient_full_name || '',
+    relationship,
+    isSelf,
     providerId: r.provider_id ?? null,
     medicationName: r.medication_name,
     name: r.medication_name,
@@ -769,22 +782,43 @@ function formatPrescriptionRow(r: DbRow): Record<string, any> {
   };
 }
 
-export async function getPrescriptions(patientId: string): Promise<Record<string, any>[]> {
+export async function getPrescriptions(
+  patientId: string,
+  familyMemberId?: string | null
+): Promise<Record<string, any>[]> {
   return withConnection(async (conn) => {
-    const rows = await queryAll(
-      conn,
-      `SELECT pr.id, pr.booking_id, pr.patient_id, pr.provider_id,
-              pr.medication_name, pr.dosage, pr.frequency,
-              pr.instructions, pr.duration_days, pr.issued_at,
-              pvu.name AS provider_name
-       FROM prescriptions pr
-       JOIN patients pt ON pr.patient_id = pt.id
-       LEFT JOIN providers pv ON pr.provider_id = pv.id
-       LEFT JOIN users pvu ON pv.user_id = pvu.uid
-       WHERE pt.id = ? OR pt.user_id = ?
-       ORDER BY pr.issued_at DESC;`,
-      [patientId, patientId]
-    );
+    const cleanMemberId = (familyMemberId || '').trim();
+    const rows = cleanMemberId
+      ? await queryAll(
+          conn,
+          `SELECT pr.id, pr.booking_id, pr.patient_id, pr.provider_id,
+                  pr.medication_name, pr.dosage, pr.frequency,
+                  pr.instructions, pr.file_url, pr.file_name, pr.duration_days, pr.issued_at,
+                  pt.patient_full_name, pt.relationship_to_user, pt.is_primary_profile,
+                  pvu.name AS provider_name
+           FROM prescriptions pr
+           JOIN patients pt ON pr.patient_id = pt.id
+           LEFT JOIN providers pv ON pr.provider_id = pv.id
+           LEFT JOIN users pvu ON pv.user_id = pvu.uid
+           WHERE (pt.id = ? OR pt.user_id = ?) AND pr.patient_id = ?
+           ORDER BY pr.issued_at DESC;`,
+          [patientId, patientId, cleanMemberId]
+        )
+      : await queryAll(
+          conn,
+          `SELECT pr.id, pr.booking_id, pr.patient_id, pr.provider_id,
+                  pr.medication_name, pr.dosage, pr.frequency,
+                  pr.instructions, pr.file_url, pr.file_name, pr.duration_days, pr.issued_at,
+                  pt.patient_full_name, pt.relationship_to_user, pt.is_primary_profile,
+                  pvu.name AS provider_name
+           FROM prescriptions pr
+           JOIN patients pt ON pr.patient_id = pt.id
+           LEFT JOIN providers pv ON pr.provider_id = pv.id
+           LEFT JOIN users pvu ON pv.user_id = pvu.uid
+           WHERE pt.id = ? OR pt.user_id = ?
+           ORDER BY pr.issued_at DESC;`,
+          [patientId, patientId]
+        );
     return rows.map(formatPrescriptionRow);
   });
 }
@@ -793,7 +827,7 @@ export async function createPrescription(
   payload: Record<string, any>
 ): Promise<Record<string, any>> {
   const rxId = `rx-${base36Now()}-${randomInt(100, 999)}`;
-  const rawPatientId = payload.patientId || payload.patient_id;
+  const rawPatientId = payload.familyMemberId || payload.family_member_id || payload.patientId || payload.patient_id;
   const bookingId = payload.bookingId || payload.booking_id;
   const providerId = payload.providerId || payload.provider_id;
   const medicationName = String(
@@ -844,8 +878,8 @@ export async function createPrescription(
     await executeStmt(
       conn,
       `INSERT INTO prescriptions
-         (id, booking_id, patient_id, provider_id, medication_name, dosage, frequency, instructions, duration_days, issued_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW());`,
+         (id, booking_id, patient_id, provider_id, medication_name, dosage, frequency, instructions, file_url, file_name, duration_days, issued_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW());`,
       [
         rxId,
         validBookingId,
@@ -855,6 +889,8 @@ export async function createPrescription(
         dosage,
         frequency,
         instructions,
+        fileUrl || null,
+        fileName || null,
         durationDays,
       ]
     );
@@ -862,9 +898,11 @@ export async function createPrescription(
       conn,
       `SELECT pr.id, pr.booking_id, pr.patient_id, pr.provider_id,
               pr.medication_name, pr.dosage, pr.frequency,
-              pr.instructions, pr.duration_days, pr.issued_at,
+              pr.instructions, pr.file_url, pr.file_name, pr.duration_days, pr.issued_at,
+              pt.patient_full_name, pt.relationship_to_user, pt.is_primary_profile,
               pvu.name AS provider_name
        FROM prescriptions pr
+       LEFT JOIN patients pt ON pr.patient_id = pt.id
        LEFT JOIN providers pv ON pr.provider_id = pv.id
        LEFT JOIN users pvu ON pv.user_id = pvu.uid
        WHERE pr.id = ? LIMIT 1;`,
@@ -878,6 +916,9 @@ export async function createPrescription(
     id: rxId,
     bookingId: validBookingId,
     patientId: resolvedPatientId,
+    patientName: '',
+    relationship: 'self',
+    isSelf: true,
     providerId: validProviderId,
     medicationName,
     name: medicationName,
@@ -885,10 +926,38 @@ export async function createPrescription(
     frequency,
     doctor: doctor || 'Attending Physician',
     instructions: rawNotes,
+    fileUrl: fileUrl || null,
+    fileName: fileName || null,
     durationDays,
     issuedAt: nowIso,
     date: nowIso.slice(0, 10),
   };
+}
+
+export async function deletePrescription(
+  rxId: string,
+  requesterUid: string,
+  isAdmin = false
+): Promise<{ deleted: boolean; fileUrl: string | null }> {
+  return withTransaction(async (conn) => {
+    const row = await queryOne(
+      conn,
+      `SELECT pr.id, pr.file_url, pr.instructions, pt.user_id
+       FROM prescriptions pr
+       JOIN patients pt ON pr.patient_id = pt.id
+       WHERE pr.id = ?
+       LIMIT 1;`,
+      [rxId]
+    );
+    if (!row) return { deleted: false, fileUrl: null };
+    if (!isAdmin && String(row.user_id || '') !== requesterUid) {
+      throw new Error('Forbidden: You are not authorized to delete this prescription.');
+    }
+    const [extractedUrl] = extractFileUrlAndName(String(row.instructions || ''));
+    const fUrl = row.file_url ? String(row.file_url) : extractedUrl;
+    const affected = await executeStmt(conn, 'DELETE FROM prescriptions WHERE id = ?;', [rxId]);
+    return { deleted: affected > 0, fileUrl: fUrl || null };
+  });
 }
 
 function formatVitalsHistoryRow(r: DbRow): Record<string, any> {
@@ -1505,6 +1574,56 @@ export async function ipGeocode(): Promise<Record<string, any>> {
   };
 }
 
+export async function getMyAppFeedback(
+  userId: string,
+  userRole?: string | null
+): Promise<Record<string, any> | null> {
+  const cleanUid = String(userId || '').trim();
+  if (!cleanUid) return null;
+  const cleanRole = userRole ? String(userRole).trim().toLowerCase() : '';
+  return withConnection(async (conn) => {
+    const row =
+      cleanRole === 'patient' || cleanRole === 'provider'
+        ? await queryOne(
+            conn,
+            `SELECT af.id, af.user_id, af.user_role, af.rating, af.category,
+                    af.comment, af.app_version, af.created_at, af.updated_at,
+                    u.name AS user_name
+             FROM app_feedback af
+             LEFT JOIN users u ON af.user_id = u.uid
+             WHERE af.user_id = ? AND af.user_role = ?
+             ORDER BY af.created_at DESC
+             LIMIT 1;`,
+            [cleanUid, cleanRole]
+          )
+        : await queryOne(
+            conn,
+            `SELECT af.id, af.user_id, af.user_role, af.rating, af.category,
+                    af.comment, af.app_version, af.created_at, af.updated_at,
+                    u.name AS user_name
+             FROM app_feedback af
+             LEFT JOIN users u ON af.user_id = u.uid
+             WHERE af.user_id = ?
+             ORDER BY COALESCE(af.updated_at, af.created_at) DESC
+             LIMIT 1;`,
+            [cleanUid]
+          );
+    if (!row) return null;
+    return {
+      id: row.id,
+      userId: row.user_id,
+      userRole: row.user_role,
+      userName: row.user_name || '',
+      rating: Number.parseInt(String(row.rating || 0), 10) || 0,
+      category: row.category || 'Other',
+      comment: row.comment || '',
+      appVersion: row.app_version || '',
+      createdAt: safeIsoUtc(row.created_at),
+      updatedAt: safeIsoUtc(row.updated_at) || safeIsoUtc(row.created_at),
+    };
+  });
+}
+
 export async function submitAppFeedback(
   payload: Record<string, any>
 ): Promise<Record<string, any>> {
@@ -1539,19 +1658,31 @@ export async function submitAppFeedback(
     if (!uRow) {
       throw new NotFoundError(`User '${userId}' not found.`);
     }
+    const existing = await queryOne(
+      conn,
+      'SELECT id FROM app_feedback WHERE user_id = ? AND user_role = ? LIMIT 1;',
+      [userId, userRole]
+    );
+    const isUpdated = Boolean(existing?.id);
     await executeStmt(
       conn,
-      `INSERT INTO app_feedback (id, user_id, user_role, rating, category, comment, app_version, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NOW());`,
+      `INSERT INTO app_feedback (id, user_id, user_role, rating, category, comment, app_version, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+       ON DUPLICATE KEY UPDATE
+         rating = VALUES(rating),
+         category = VALUES(category),
+         comment = VALUES(comment),
+         app_version = VALUES(app_version),
+         updated_at = NOW();`,
       [fbId, userId, userRole, rating, category, comment, appVersion]
     );
-    const created = await queryOne(
+    const saved = await queryOne(
       conn,
-      'SELECT id, user_id, user_role, rating, category, comment, app_version, created_at FROM app_feedback WHERE id = ? LIMIT 1;',
-      [fbId]
+      'SELECT id, user_id, user_role, rating, category, comment, app_version, created_at, updated_at FROM app_feedback WHERE user_id = ? AND user_role = ? LIMIT 1;',
+      [userId, userRole]
     );
     return {
-      id: fbId,
+      id: saved?.id || fbId,
       userId,
       userRole,
       userName: uRow.name || '',
@@ -1559,7 +1690,9 @@ export async function submitAppFeedback(
       category,
       comment: comment || '',
       appVersion: appVersion || '',
-      createdAt: safeIsoUtc(created?.created_at) || new Date().toISOString(),
+      isUpdated,
+      createdAt: safeIsoUtc(saved?.created_at) || new Date().toISOString(),
+      updatedAt: safeIsoUtc(saved?.updated_at) || safeIsoUtc(saved?.created_at) || new Date().toISOString(),
     };
   });
 }

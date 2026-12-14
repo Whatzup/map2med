@@ -309,10 +309,40 @@ router.post('/api/reviews', requireRole(['patient', 'admin']), async (req, res) 
   }
 });
 
-router.get('/api/patients/:patientId/prescriptions', requireAuth(), async (req, res) => {
-  const patientId = strParam(req.params.patientId);
+async function resolveAuthorizedPrescriptionPatientId(
+  req: AuthRequest,
+  requestedPatientId: string | null | undefined,
+  requestedFamilyMemberId: string | null | undefined
+): Promise<string> {
+  const actorUid = req.user!.uid;
+  const isAdmin = req.user?.role === 'admin';
+  const candidate = (requestedFamilyMemberId || requestedPatientId || '').trim();
+  if (!candidate || candidate === actorUid || candidate === `pat-${actorUid}`) {
+    return candidate || actorUid;
+  }
+  const patRow = await withConnection((conn) =>
+    queryOne(conn, 'SELECT id, user_id FROM patients WHERE id = ? OR user_id = ? LIMIT 1;', [
+      candidate,
+      candidate,
+    ])
+  );
+  if (!patRow) {
+    if (isAdmin) return candidate;
+    throw new Error('Invalid patient or family member target.');
+  }
+  if (!isAdmin && String(patRow.user_id || '') !== actorUid) {
+    throw new Error('Forbidden: target patient profile does not belong to you.');
+  }
+  return String(patRow.id);
+}
+
+router.get('/api/patients/:patientId/prescriptions', requireAuth(), async (req: AuthRequest, res) => {
+  const rawPatientId = strParam(req.params.patientId);
+  const patientId =
+    req.user?.role === 'admin' ? rawPatientId : req.user!.uid;
+  const familyMemberId = strQuery(req.query.familyMemberId) || strQuery(req.query.family_member_id) || null;
   try {
-    const prescriptions = await catalogService.getPrescriptions(patientId);
+    const prescriptions = await catalogService.getPrescriptions(patientId, familyMemberId);
     setNoStore(res);
     return res.status(200).json({ success: true, prescriptions });
   } catch (err) {
@@ -320,14 +350,26 @@ router.get('/api/patients/:patientId/prescriptions', requireAuth(), async (req, 
   }
 });
 
-router.post('/api/patients/:patientId/prescriptions', requireAuth(), async (req, res) => {
-  const patientId = strParam(req.params.patientId);
+router.post('/api/patients/:patientId/prescriptions', requireAuth(), async (req: AuthRequest, res) => {
+  const rawPatientId = strParam(req.params.patientId);
   const payload = bodyObj(req);
   try {
-    const prescription = await catalogService.createPrescription({ ...payload, patientId });
+    const targetPatientId = await resolveAuthorizedPrescriptionPatientId(
+      req,
+      rawPatientId,
+      payload.familyMemberId || payload.family_member_id
+    );
+    const prescription = await catalogService.createPrescription({
+      ...payload,
+      patientId: targetPatientId,
+    });
     setNoStore(res);
     return res.status(201).json({ success: true, prescription });
   } catch (err) {
+    if (err instanceof Error && /forbidden/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(403).json({ success: false, error: err.message });
+    }
     if (err instanceof Error && /required|invalid/i.test(err.message)) {
       setNoStore(res);
       return res.status(400).json({ success: false, error: err.message });
@@ -336,13 +378,25 @@ router.post('/api/patients/:patientId/prescriptions', requireAuth(), async (req,
   }
 });
 
-router.post('/api/prescriptions', requireAuth(), async (req, res) => {
+router.post('/api/prescriptions', requireAuth(), async (req: AuthRequest, res) => {
   const payload = bodyObj(req);
   try {
-    const prescription = await catalogService.createPrescription(payload);
+    const targetPatientId = await resolveAuthorizedPrescriptionPatientId(
+      req,
+      payload.patientId || payload.patient_id,
+      payload.familyMemberId || payload.family_member_id
+    );
+    const prescription = await catalogService.createPrescription({
+      ...payload,
+      patientId: targetPatientId,
+    });
     setNoStore(res);
     return res.status(201).json({ success: true, prescription });
   } catch (err) {
+    if (err instanceof Error && /forbidden/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(403).json({ success: false, error: err.message });
+    }
     if (err instanceof Error && /required|invalid/i.test(err.message)) {
       setNoStore(res);
       return res.status(400).json({ success: false, error: err.message });
@@ -351,7 +405,7 @@ router.post('/api/prescriptions', requireAuth(), async (req, res) => {
   }
 });
 
-router.post('/api/prescriptions/upload', requireAuth(), upload.single('file'), async (req, res) => {
+router.post('/api/prescriptions/upload', requireAuth(), upload.single('file'), async (req: AuthRequest, res) => {
   try {
     const file = req.file;
     if (!file) {
@@ -372,6 +426,13 @@ router.post('/api/prescriptions/upload', requireAuth(), upload.single('file'), a
       return res.status(400).json({ success: false, error: 'File size exceeds 10 MB limit.' });
     }
 
+    const formBody = bodyObj(req);
+    const targetPatientId = await resolveAuthorizedPrescriptionPatientId(
+      req,
+      formBody.patientId || formBody.patient_id,
+      formBody.familyMemberId || formBody.family_member_id
+    );
+
     const baseStem = path.basename(origName, ext).replace(/[^\w\-.]/g, '_').slice(0, 40) || 'rx';
     const savedFilename = `${crypto.randomBytes(6).toString('hex')}_${baseStem}${ext}`;
     const targetPath = path.resolve(UPLOAD_DIR, savedFilename);
@@ -382,9 +443,8 @@ router.post('/api/prescriptions/upload', requireAuth(), upload.single('file'), a
     await fs.promises.writeFile(targetPath, file.buffer);
 
     const fileUrl = `/uploads/prescriptions/${savedFilename}`;
-    const formBody = bodyObj(req);
     const payload = {
-      patientId: formBody.patientId || null,
+      patientId: targetPatientId,
       bookingId: formBody.bookingId || null,
       medicationName: formBody.medicationName || 'Verified Prescription Document',
       doctor: formBody.doctor || 'Attending Physician',
@@ -401,6 +461,10 @@ router.post('/api/prescriptions/upload', requireAuth(), upload.single('file'), a
       fileName: origName,
     });
   } catch (err) {
+    if (err instanceof Error && /forbidden/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(403).json({ success: false, error: err.message });
+    }
     if (err instanceof Error && /required|invalid/i.test(err.message)) {
       setNoStore(res);
       return res.status(400).json({ success: false, error: err.message });
@@ -408,6 +472,39 @@ router.post('/api/prescriptions/upload', requireAuth(), upload.single('file'), a
     return sendDbUnavailable(res, err);
   }
 });
+
+async function handleDeletePrescription(req: AuthRequest, res: Response) {
+  const rxId = strParam(req.params.rxId);
+  try {
+    const resDel = await catalogService.deletePrescription(
+      rxId,
+      req.user!.uid,
+      req.user?.role === 'admin'
+    );
+    if (!resDel.deleted) {
+      setNoStore(res);
+      return res.status(404).json({ success: false, error: 'Prescription not found.' });
+    }
+    if (resDel.fileUrl && resDel.fileUrl.startsWith('/uploads/prescriptions/')) {
+      const basename = path.basename(resDel.fileUrl);
+      const diskPath = path.resolve(UPLOAD_DIR, basename);
+      if (diskPath.startsWith(UPLOAD_DIR + path.sep)) {
+        await fs.promises.unlink(diskPath).catch(() => {});
+      }
+    }
+    setNoStore(res);
+    return res.json({ success: true, id: rxId });
+  } catch (err) {
+    if (err instanceof Error && /forbidden/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(403).json({ success: false, error: err.message });
+    }
+    return sendDbUnavailable(res, err);
+  }
+}
+
+router.delete('/api/patients/:patientId/prescriptions/:rxId', requireAuth(), handleDeletePrescription);
+router.delete('/api/prescriptions/:rxId', requireAuth(), handleDeletePrescription);
 
 router.get('/api/patients/:patientId/vitals', requireAuth(), async (req, res) => {
   const patientId = strParam(req.params.patientId);
@@ -564,12 +661,41 @@ router.delete('/api/users/:userId/notifications', requireAuth(), async (req, res
   }
 });
 
-async function handlePostAppFeedback(req: Request, res: Response) {
-  const payload = bodyObj(req);
+async function handleGetMyAppFeedback(req: AuthRequest, res: Response) {
+  const userId = req.user!.uid;
+  const reqRole = strQuery(req.query.role) || req.user!.role;
+  const userRole = reqRole === 'provider' ? 'provider' : reqRole === 'patient' ? 'patient' : null;
+  try {
+    const feedback = await catalogService.getMyAppFeedback(userId, userRole);
+    setNoStore(res);
+    return res.status(200).json({ success: true, feedback });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+}
+
+router.get('/api/feedback/app/me', requireAuth(), handleGetMyAppFeedback);
+router.get('/api/v1/feedback/app/me', requireAuth(), handleGetMyAppFeedback);
+
+async function handleUpsertAppFeedback(req: AuthRequest, res: Response) {
+  const rawPayload = bodyObj(req);
+  const canonicalUserId =
+    req.user?.role === 'admin' && (rawPayload.userId || rawPayload.user_id)
+      ? String(rawPayload.userId || rawPayload.user_id)
+      : req.user!.uid;
+  const resolvedRole =
+    rawPayload.userRole || rawPayload.user_role || (req.user?.role === 'provider' ? 'provider' : 'patient');
+  const payload = {
+    ...rawPayload,
+    userId: canonicalUserId,
+    userRole: resolvedRole,
+  };
   try {
     const feedback = await catalogService.submitAppFeedback(payload);
     setNoStore(res);
-    return res.status(201).json({ success: true, feedback });
+    return res
+      .status(feedback.isUpdated ? 200 : 201)
+      .json({ success: true, isUpdated: Boolean(feedback.isUpdated), feedback });
   } catch (err) {
     if (err instanceof NotFoundError) {
       setNoStore(res);
@@ -583,8 +709,10 @@ async function handlePostAppFeedback(req: Request, res: Response) {
   }
 }
 
-router.post('/api/feedback/app', requireAuth(), handlePostAppFeedback);
-router.post('/api/v1/feedback/app', requireAuth(), handlePostAppFeedback);
+router.post('/api/feedback/app', requireAuth(), handleUpsertAppFeedback);
+router.post('/api/v1/feedback/app', requireAuth(), handleUpsertAppFeedback);
+router.put('/api/feedback/app', requireAuth(), handleUpsertAppFeedback);
+router.put('/api/v1/feedback/app', requireAuth(), handleUpsertAppFeedback);
 
 async function handleGetAdminAppFeedback(req: Request, res: Response) {
   const role = strQuery(req.query.role) || null;

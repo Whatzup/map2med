@@ -168,7 +168,7 @@ export async function resolvePatientCoordinates(
        WHERE (ua.user_id = ? OR p.id = ?)
          AND ua.latitude IS NOT NULL
          AND ua.longitude IS NOT NULL
-       ORDER BY ua.is_default DESC, ua.created_at DESC
+       ORDER BY ua.is_primary DESC, ua.is_default DESC, ua.created_at DESC
        LIMIT 1;`,
       [patOrUser, patOrUser]
     );
@@ -290,6 +290,15 @@ export async function batchRedactAndEnrichBookings(
 
   if (patientIds.length) {
     const ph = patientIds.map(() => '?').join(', ');
+    await runSeq('patient_meta', (c) =>
+      queryAll(
+        c,
+        `SELECT id, user_id, relationship_to_user, is_primary_profile
+         FROM patients
+         WHERE id IN (${ph});`,
+        patientIds
+      )
+    );
     await runSeq('patient_addresses', (c) =>
       queryAll(
         c,
@@ -297,7 +306,7 @@ export async function batchRedactAndEnrichBookings(
          FROM patients p
          JOIN user_addresses ua ON ua.user_id = p.user_id
          WHERE p.id IN (${ph}) AND ua.latitude IS NOT NULL AND ua.longitude IS NOT NULL
-         ORDER BY ua.is_default DESC, ua.created_at DESC;`,
+         ORDER BY ua.is_primary DESC, ua.is_default DESC, ua.created_at DESC;`,
         patientIds
       )
     );
@@ -552,6 +561,23 @@ export async function batchRedactAndEnrichBookings(
     }
   }
 
+  const patientMetaById: Record<
+    string,
+    { userId: string | null; relationship: string; isFamilyBooking: boolean }
+  > = {};
+  for (const pm of fetched.patient_meta || []) {
+    const pidKey = String(pm.id || '');
+    if (pidKey) {
+      const rel = String(pm.relationship_to_user || 'self');
+      const isPrimaryProf = Boolean(pm.is_primary_profile);
+      patientMetaById[pidKey] = {
+        userId: pm.user_id ? String(pm.user_id) : null,
+        relationship: rel,
+        isFamilyBooking: !isPrimaryProf && rel !== 'self',
+      };
+    }
+  }
+
   const out: Record<string, any>[] = [];
   for (const mapped of mappedList) {
     if (!mapped) continue;
@@ -565,10 +591,14 @@ export async function batchRedactAndEnrichBookings(
     const rxList = prescriptionsByBooking[vid] || [];
     const firstRx = rxList[0] || null;
     const revObj = visitReviewsByBooking[vid] || null;
+    const pMeta = patientMetaById[String(mapped.patientId || '')] || null;
 
     if (PRE_ACCEPTANCE_REDACTION_STATUSES.has(statusLower)) {
       const item: Record<string, any> = {
         ...mapped,
+        patientUserId: pMeta?.userId || null,
+        patientRelationship: pMeta?.relationship || 'self',
+        isFamilyBooking: pMeta?.isFamilyBooking || false,
         patientLat: patientLatVal,
         patientLng: patientLngVal,
         providerId: null,
@@ -613,6 +643,9 @@ export async function batchRedactAndEnrichBookings(
 
     const enriched: Record<string, any> = {
       ...mapped,
+      patientUserId: pMeta?.userId || null,
+      patientRelationship: pMeta?.relationship || 'self',
+      isFamilyBooking: pMeta?.isFamilyBooking || false,
       patientLat: patientLatVal,
       patientLng: patientLngVal,
       startServiceOtp: visibleOtp,

@@ -595,8 +595,8 @@ def _resolve_patient_record_id(conn: Any, patient_or_user_id: Optional[str], boo
     if patient_or_user_id:
         prow = query_one(
             conn,
-            "SELECT id FROM patients WHERE id = %s OR user_id = %s LIMIT 1;",
-            (patient_or_user_id, patient_or_user_id),
+            "SELECT id FROM patients WHERE id = %s OR user_id = %s ORDER BY CASE WHEN id = %s THEN 0 ELSE 1 END ASC, is_primary_profile DESC, CASE WHEN relationship_to_user = 'self' THEN 0 ELSE 1 END ASC, created_at ASC LIMIT 1;",
+            (patient_or_user_id, patient_or_user_id, patient_or_user_id),
         )
         if prow and prow.get("id"):
             return str(prow["id"])
@@ -611,10 +611,10 @@ def _resolve_patient_record_id(conn: Any, patient_or_user_id: Optional[str], boo
                 conn,
                 """
                 INSERT INTO patients (id, user_id, relationship_to_user, patient_full_name, emergency_contact_phone, is_primary_profile, created_at)
-                VALUES (%s, %s, 'self', %s, %s, 1, NOW())
+                VALUES (%s, %s, 'self', %s, NULL, 1, NOW())
                 ON DUPLICATE KEY UPDATE user_id = VALUES(user_id);
                 """,
-                (new_pat_id, urow["uid"], urow.get("name") or "Patient User", urow.get("phone") or ""),
+                (new_pat_id, urow["uid"], urow.get("name") or "Patient"),
             )
             return new_pat_id
     if booking_id:
@@ -664,15 +664,20 @@ def _extract_file_url_and_name(notes: str) -> tuple[Optional[str], Optional[str]
 def _format_prescription_row(r: Dict[str, Any]) -> Dict[str, Any]:
     issued_iso = _iso_utc(r.get("issued_at"))
     doctor, notes = _extract_doctor_and_notes(r.get("instructions"), r.get("provider_name"))
-    f_url, f_name, cleaned_notes = _extract_file_url_and_name(notes)
-    if not f_url and r.get("file_url"):
-        f_url = r.get("file_url")
-    if not f_name and r.get("file_name"):
-        f_name = r.get("file_name")
+    raw_f_url, raw_f_name, cleaned_notes = _extract_file_url_and_name(notes)
+    f_url = r.get("file_url") or raw_f_url
+    f_name = r.get("file_name") or raw_f_name
+    relationship = r.get("relationship_to_user") or "self"
+    is_primary_prof = bool(r.get("is_primary_profile")) if r.get("is_primary_profile") is not None else (relationship == "self")
+    is_self = is_primary_prof or relationship == "self"
     return {
         "id": r["id"],
         "bookingId": r.get("booking_id"),
         "patientId": r.get("patient_id"),
+        "familyMemberId": None if is_self else r.get("patient_id"),
+        "patientName": r.get("patient_full_name") or "",
+        "relationship": relationship,
+        "isSelf": is_self,
         "providerId": r.get("provider_id"),
         "medicationName": r.get("medication_name"),
         "name": r.get("medication_name"),
@@ -688,30 +693,50 @@ def _format_prescription_row(r: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def get_prescriptions(patient_id: str) -> List[Dict[str, Any]]:
+def get_prescriptions(patient_id: str, family_member_id: Optional[str] = None) -> List[Dict[str, Any]]:
     with mysql_pool.connection() as conn:
-        rows = query_all(
-            conn,
-            """
-            SELECT pr.id, pr.booking_id, pr.patient_id, pr.provider_id,
-                   pr.medication_name, pr.dosage, pr.frequency,
-                   pr.instructions, pr.duration_days, pr.issued_at,
-                   pvu.name AS provider_name
-            FROM prescriptions pr
-            JOIN patients pt ON pr.patient_id = pt.id
-            LEFT JOIN providers pv ON pr.provider_id = pv.id
-            LEFT JOIN users pvu ON pv.user_id = pvu.uid
-            WHERE pt.id = %s OR pt.user_id = %s
-            ORDER BY pr.issued_at DESC;
-            """,
-            (patient_id, patient_id),
-        )
+        if family_member_id and family_member_id.strip():
+            rows = query_all(
+                conn,
+                """
+                SELECT pr.id, pr.booking_id, pr.patient_id, pr.provider_id,
+                       pr.medication_name, pr.dosage, pr.frequency,
+                       pr.instructions, pr.file_url, pr.file_name, pr.duration_days, pr.issued_at,
+                       pt.patient_full_name, pt.relationship_to_user, pt.is_primary_profile,
+                       pvu.name AS provider_name
+                FROM prescriptions pr
+                JOIN patients pt ON pr.patient_id = pt.id
+                LEFT JOIN providers pv ON pr.provider_id = pv.id
+                LEFT JOIN users pvu ON pv.user_id = pvu.uid
+                WHERE (pt.id = %s OR pt.user_id = %s) AND pr.patient_id = %s
+                ORDER BY pr.issued_at DESC;
+                """,
+                (patient_id, patient_id, family_member_id.strip()),
+            )
+        else:
+            rows = query_all(
+                conn,
+                """
+                SELECT pr.id, pr.booking_id, pr.patient_id, pr.provider_id,
+                       pr.medication_name, pr.dosage, pr.frequency,
+                       pr.instructions, pr.file_url, pr.file_name, pr.duration_days, pr.issued_at,
+                       pt.patient_full_name, pt.relationship_to_user, pt.is_primary_profile,
+                       pvu.name AS provider_name
+                FROM prescriptions pr
+                JOIN patients pt ON pr.patient_id = pt.id
+                LEFT JOIN providers pv ON pr.provider_id = pv.id
+                LEFT JOIN users pvu ON pv.user_id = pvu.uid
+                WHERE pt.id = %s OR pt.user_id = %s
+                ORDER BY pr.issued_at DESC;
+                """,
+                (patient_id, patient_id),
+            )
         return [_format_prescription_row(r) for r in rows]
 
 
 def create_prescription(payload: Dict[str, Any]) -> Dict[str, Any]:
     rx_id = f"rx-{_base36_now()}-{random.randint(100, 999)}"
-    raw_patient_id = payload.get("patientId") or payload.get("patient_id")
+    raw_patient_id = payload.get("familyMemberId") or payload.get("family_member_id") or payload.get("patientId") or payload.get("patient_id")
     booking_id = payload.get("bookingId") or payload.get("booking_id")
     provider_id = payload.get("providerId") or payload.get("provider_id")
     medication_name = str(payload.get("medicationName") or payload.get("medication_name") or payload.get("name") or "").strip()
@@ -753,8 +778,8 @@ def create_prescription(payload: Dict[str, Any]) -> Dict[str, Any]:
             conn,
             """
             INSERT INTO prescriptions
-              (id, booking_id, patient_id, provider_id, medication_name, dosage, frequency, instructions, duration_days, issued_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, NOW());
+              (id, booking_id, patient_id, provider_id, medication_name, dosage, frequency, instructions, file_url, file_name, duration_days, issued_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW());
             """,
             (
                 rx_id,
@@ -765,6 +790,8 @@ def create_prescription(payload: Dict[str, Any]) -> Dict[str, Any]:
                 dosage,
                 frequency,
                 instructions,
+                file_url or None,
+                file_name or None,
                 duration_days,
             ),
         )
@@ -773,9 +800,11 @@ def create_prescription(payload: Dict[str, Any]) -> Dict[str, Any]:
             """
             SELECT pr.id, pr.booking_id, pr.patient_id, pr.provider_id,
                    pr.medication_name, pr.dosage, pr.frequency,
-                   pr.instructions, pr.duration_days, pr.issued_at,
+                   pr.instructions, pr.file_url, pr.file_name, pr.duration_days, pr.issued_at,
+                   pt.patient_full_name, pt.relationship_to_user, pt.is_primary_profile,
                    pvu.name AS provider_name
             FROM prescriptions pr
+            LEFT JOIN patients pt ON pr.patient_id = pt.id
             LEFT JOIN providers pv ON pr.provider_id = pv.id
             LEFT JOIN users pvu ON pv.user_id = pvu.uid
             WHERE pr.id = %s LIMIT 1;
@@ -789,6 +818,9 @@ def create_prescription(payload: Dict[str, Any]) -> Dict[str, Any]:
         "id": rx_id,
         "bookingId": valid_booking_id,
         "patientId": resolved_patient_id,
+        "patientName": "",
+        "relationship": "self",
+        "isSelf": True,
         "providerId": valid_provider_id,
         "medicationName": medication_name,
         "name": medication_name,
@@ -796,10 +828,30 @@ def create_prescription(payload: Dict[str, Any]) -> Dict[str, Any]:
         "frequency": frequency,
         "doctor": doctor or "Attending Physician",
         "instructions": raw_notes,
+        "fileUrl": file_url or None,
+        "fileName": file_name or None,
         "durationDays": duration_days,
         "issuedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "date": today_str,
     }
+
+
+def delete_prescription(rx_id: str, requester_uid: Optional[str] = None) -> Dict[str, Any]:
+    with mysql_pool.transaction() as conn:
+        row = query_one(
+            conn,
+            "SELECT pr.id, pr.file_url, pr.instructions, pt.user_id FROM prescriptions pr JOIN patients pt ON pr.patient_id = pt.id WHERE pr.id = %s LIMIT 1;",
+            (rx_id,),
+        )
+        if not row:
+            return {"deleted": False, "fileUrl": None}
+        if requester_uid and str(row.get("user_id") or "") != requester_uid:
+            raise PermissionError("Forbidden: You are not authorized to delete this prescription.")
+        f_url = row.get("file_url")
+        if not f_url:
+            f_url, _, _ = _extract_file_url_and_name(str(row.get("instructions") or ""))
+        affected = execute_stmt(conn, "DELETE FROM prescriptions WHERE id = %s;", (rx_id,))
+        return {"deleted": affected > 0, "fileUrl": f_url}
 
 
 def _format_vitals_row(r: Dict[str, Any]) -> Dict[str, Any]:
@@ -1352,6 +1404,58 @@ async def ip_geocode() -> Dict[str, Any]:
     }
 
 
+def get_my_app_feedback(user_id: str, user_role: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    clean_uid = str(user_id or "").strip()
+    if not clean_uid:
+        return None
+    clean_role = str(user_role or "").strip().lower()
+    with mysql_pool.connection() as conn:
+        if clean_role in {"patient", "provider"}:
+            row = query_one(
+                conn,
+                """
+                SELECT af.id, af.user_id, af.user_role, af.rating, af.category,
+                       af.comment, af.app_version, af.created_at, af.updated_at,
+                       u.name AS user_name
+                FROM app_feedback af
+                LEFT JOIN users u ON af.user_id = u.uid
+                WHERE af.user_id = %s AND af.user_role = %s
+                ORDER BY af.created_at DESC
+                LIMIT 1;
+                """,
+                (clean_uid, clean_role),
+            )
+        else:
+            row = query_one(
+                conn,
+                """
+                SELECT af.id, af.user_id, af.user_role, af.rating, af.category,
+                       af.comment, af.app_version, af.created_at, af.updated_at,
+                       u.name AS user_name
+                FROM app_feedback af
+                LEFT JOIN users u ON af.user_id = u.uid
+                WHERE af.user_id = %s
+                ORDER BY COALESCE(af.updated_at, af.created_at) DESC
+                LIMIT 1;
+                """,
+                (clean_uid,),
+            )
+    if not row:
+        return None
+    return {
+        "id": row["id"],
+        "userId": row["user_id"],
+        "userRole": row["user_role"],
+        "userName": row.get("user_name") or "",
+        "rating": int(row.get("rating") or 0),
+        "category": row.get("category") or "Other",
+        "comment": row.get("comment") or "",
+        "appVersion": row.get("app_version") or "",
+        "createdAt": _iso_utc(row.get("created_at")),
+        "updatedAt": _iso_utc(row.get("updated_at")) or _iso_utc(row.get("created_at")),
+    }
+
+
 def submit_app_feedback(payload: Dict[str, Any]) -> Dict[str, Any]:
     user_id = str(payload.get("userId") or payload.get("user_id") or "").strip()
     user_role = str(payload.get("userRole") or payload.get("user_role") or "").strip().lower()
@@ -1379,21 +1483,29 @@ def submit_app_feedback(payload: Dict[str, Any]) -> Dict[str, Any]:
         u_row = query_one(conn, "SELECT uid, name, email, phone, role FROM users WHERE uid = %s LIMIT 1;", (user_id,))
         if not u_row:
             raise LookupError(f"User '{user_id}' not found.")
+        existing = query_one(conn, "SELECT id FROM app_feedback WHERE user_id = %s AND user_role = %s LIMIT 1;", (user_id, user_role))
+        is_updated = bool(existing and existing.get("id"))
         execute_stmt(
             conn,
             """
-            INSERT INTO app_feedback (id, user_id, user_role, rating, category, comment, app_version, created_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, NOW());
+            INSERT INTO app_feedback (id, user_id, user_role, rating, category, comment, app_version, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
+            ON DUPLICATE KEY UPDATE
+              rating = VALUES(rating),
+              category = VALUES(category),
+              comment = VALUES(comment),
+              app_version = VALUES(app_version),
+              updated_at = NOW();
             """,
             (fb_id, user_id, user_role, rating, category, comment, app_version),
         )
-        created = query_one(
+        saved = query_one(
             conn,
-            "SELECT id, user_id, user_role, rating, category, comment, app_version, created_at FROM app_feedback WHERE id = %s LIMIT 1;",
-            (fb_id,),
+            "SELECT id, user_id, user_role, rating, category, comment, app_version, created_at, updated_at FROM app_feedback WHERE user_id = %s AND user_role = %s LIMIT 1;",
+            (user_id, user_role),
         )
     return {
-        "id": fb_id,
+        "id": (saved or {}).get("id") or fb_id,
         "userId": user_id,
         "userRole": user_role,
         "userName": (u_row or {}).get("name") or "",
@@ -1401,7 +1513,9 @@ def submit_app_feedback(payload: Dict[str, Any]) -> Dict[str, Any]:
         "category": category,
         "comment": comment or "",
         "appVersion": app_version or "",
-        "createdAt": _iso_utc((created or {}).get("created_at")) or datetime.now(timezone.utc).isoformat(),
+        "isUpdated": is_updated,
+        "createdAt": _iso_utc((saved or {}).get("created_at")) or datetime.now(timezone.utc).isoformat(),
+        "updatedAt": _iso_utc((saved or {}).get("updated_at")) or _iso_utc((saved or {}).get("created_at")) or datetime.now(timezone.utc).isoformat(),
     }
 
 

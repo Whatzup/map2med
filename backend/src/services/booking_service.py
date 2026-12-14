@@ -434,12 +434,21 @@ async def create_booking(payload: Dict[str, Any]) -> Dict[str, Any]:
     with mysql_pool.connection() as conn:
         valid_patient_id: Optional[str] = None
         req_patient_id = payload.get("patientId") or payload.get("patient_id")
+        req_family_member_id = payload.get("familyMemberId") or payload.get("family_member_id")
         req_phone = payload.get("patientPhone") or payload.get("patient_phone") or ""
-        if req_patient_id:
+        if req_family_member_id:
+            fam_row = (
+                query_one(conn, "SELECT id FROM patients WHERE id = %s AND user_id = %s LIMIT 1;", (req_family_member_id, req_patient_id))
+                if req_patient_id
+                else query_one(conn, "SELECT id FROM patients WHERE id = %s LIMIT 1;", (req_family_member_id,))
+            )
+            if fam_row:
+                valid_patient_id = fam_row["id"]
+        if not valid_patient_id and req_patient_id:
             p_row = query_one(
                 conn,
-                "SELECT id FROM patients WHERE id = %s OR user_id = %s LIMIT 1;",
-                (req_patient_id, req_patient_id),
+                "SELECT id FROM patients WHERE id = %s OR user_id = %s ORDER BY CASE WHEN id = %s THEN 0 ELSE 1 END ASC, is_primary_profile DESC, CASE WHEN relationship_to_user = 'self' THEN 0 ELSE 1 END ASC, created_at ASC LIMIT 1;",
+                (req_patient_id, req_patient_id, req_patient_id),
             )
             if p_row:
                 valid_patient_id = p_row["id"]
@@ -451,14 +460,13 @@ async def create_booking(payload: Dict[str, Any]) -> Dict[str, Any]:
                         conn,
                         """
                         INSERT INTO patients (id, user_id, relationship_to_user, patient_full_name, emergency_contact_phone, is_primary_profile)
-                        VALUES (%s, %s, 'self', %s, %s, 1)
+                        VALUES (%s, %s, 'self', %s, NULL, 1)
                         ON DUPLICATE KEY UPDATE user_id = VALUES(user_id);
                         """,
                         (
                             new_pat_id,
                             u_row["uid"],
-                            payload.get("patientName") or payload.get("patient_name") or u_row.get("name") or "Patient User",
-                            req_phone or u_row.get("phone") or "",
+                            payload.get("patientName") or payload.get("patient_name") or u_row.get("name") or "Patient",
                         ),
                     )
                     valid_patient_id = new_pat_id
@@ -473,6 +481,7 @@ async def create_booking(payload: Dict[str, Any]) -> Dict[str, Any]:
                     LEFT JOIN users u ON p.user_id = u.uid
                     WHERE RIGHT(REPLACE(REPLACE(REPLACE(COALESCE(u.phone, ''), '+', ''), ' ', ''), '-', ''), 10) = %s
                        OR RIGHT(REPLACE(REPLACE(REPLACE(COALESCE(p.emergency_contact_phone, ''), '+', ''), ' ', ''), '-', ''), 10) = %s
+                    ORDER BY p.is_primary_profile DESC, p.created_at ASC
                     LIMIT 1;
                     """,
                     (norm_phone, norm_phone),
@@ -518,7 +527,7 @@ async def create_booking(payload: Dict[str, Any]) -> Dict[str, Any]:
         if not valid_address_id and resolved_user_id:
             def_addr = query_one(
                 conn,
-                "SELECT id, latitude, longitude FROM user_addresses WHERE user_id = %s ORDER BY is_default DESC, created_at DESC LIMIT 1;",
+                "SELECT id, latitude, longitude FROM user_addresses WHERE user_id = %s ORDER BY is_primary DESC, is_default DESC, created_at DESC LIMIT 1;",
                 (resolved_user_id,),
             )
             if def_addr:
@@ -534,8 +543,8 @@ async def create_booking(payload: Dict[str, Any]) -> Dict[str, Any]:
                 execute_stmt(
                     conn,
                     """
-                    INSERT INTO user_addresses (id, user_id, label, full_address, landmark, latitude, longitude, is_default, created_at)
-                    VALUES (%s, %s, 'HOME', %s, %s, %s, %s, 1, NOW());
+                    INSERT INTO user_addresses (id, user_id, label, full_address, landmark, latitude, longitude, is_default, is_primary, created_at)
+                    VALUES (%s, %s, 'HOME', %s, %s, %s, %s, 1, 1, NOW());
                     """,
                     (new_addr_id, resolved_user_id, delivery_addr_text, payload.get("landmark") or "", req_lat, req_lng),
                 )
@@ -564,7 +573,7 @@ async def create_booking(payload: Dict[str, Any]) -> Dict[str, Any]:
                 booking_id,
                 valid_patient_id,
                 valid_address_id,
-                payload.get("patientName") or payload.get("patient_name") or "Patient User",
+                payload.get("patientName") or payload.get("patient_name") or "Patient",
                 req_phone,
                 delivery_addr_text,
                 payload.get("timeSlot") or payload.get("time_slot") or "Immediate (15-30 Mins)",
@@ -580,9 +589,17 @@ async def create_booking(payload: Dict[str, Any]) -> Dict[str, Any]:
             ),
         )
 
-        rx_id = payload.get("rxPrescriptionId") or payload.get("prescriptionId")
-        if rx_id:
-            execute_stmt(conn, "UPDATE prescriptions SET booking_id = %s WHERE id = %s;", (booking_id, rx_id))
+        rx_ids: List[str] = []
+        single_rx = payload.get("rxPrescriptionId") or payload.get("prescriptionId")
+        if single_rx:
+            rx_ids.append(str(single_rx))
+        if isinstance(payload.get("prescriptionIds"), list):
+            for x in payload["prescriptionIds"]:
+                if x and str(x) not in rx_ids:
+                    rx_ids.append(str(x))
+        if rx_ids:
+            rx_ph = ", ".join(["%s"] * len(rx_ids))
+            execute_stmt(conn, f"UPDATE prescriptions SET booking_id = %s WHERE id IN ({rx_ph});", (booking_id, *rx_ids))
 
     preferred_prov = (
         payload.get("selectedProviderId")
@@ -646,11 +663,11 @@ async def check_existing_active_booking(
                 """
                 SELECT * FROM bookings
                 WHERE LOWER(status) NOT IN ('completed', 'cancelled')
-                  AND (patient_id = %s OR patient_phone = %s)
+                  AND (patient_id = %s OR patient_id IN (SELECT id FROM patients WHERE user_id = %s) OR patient_phone = %s)
                 ORDER BY created_at DESC
                 LIMIT 1;
                 """,
-                (patient_id, patient_phone),
+                (patient_id, patient_id, patient_phone),
             )
         elif patient_id:
             row = query_one(
@@ -658,11 +675,11 @@ async def check_existing_active_booking(
                 """
                 SELECT * FROM bookings
                 WHERE LOWER(status) NOT IN ('completed', 'cancelled')
-                  AND patient_id = %s
+                  AND (patient_id = %s OR patient_id IN (SELECT id FROM patients WHERE user_id = %s))
                 ORDER BY created_at DESC
                 LIMIT 1;
                 """,
-                (patient_id,),
+                (patient_id, patient_id),
             )
         else:
             row = query_one(

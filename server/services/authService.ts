@@ -5,7 +5,16 @@ import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import nodemailer from 'nodemailer';
 import type { Transporter } from 'nodemailer';
 import { base36Now, normalizeLast10Digits, randomInt } from '../algorithms.ts';
-import { executeStmt, num, queryAll, queryOne, withConnection, withTransaction } from '../db.ts';
+import {
+  executeStmt,
+  num,
+  queryAll,
+  queryOne,
+  withConnection,
+  withTransaction,
+  type DbConnection,
+  type DbRow,
+} from '../db.ts';
 import { ensureAdminSchema } from './adminSchema.ts';
 import { ensureAuthSchema } from './authSchema.ts';
 import { isWhatsAppConfigured, sendWhatsAppOtp } from './whatsappService.ts';
@@ -378,14 +387,22 @@ export async function signupUser(
             (id, user_id, relationship_to_user, patient_full_name, avatar, gender, date_of_birth,
              emergency_contact_phone, is_primary_profile, created_at)
            VALUES (?, ?, 'self', ?, ?, ?, ?, ?, 1, NOW());`,
-          [patId, userId, name, avatar || null, gender, dob || null, normalizedPhone || null]
+          [
+            patId,
+            userId,
+            name,
+            avatar || null,
+            gender,
+            dob || null,
+            normalizePhoneOptional(payload.emergencyContactPhone) || null,
+          ]
         );
         if (address) {
           await executeStmt(
             conn,
             `INSERT INTO user_addresses
-              (id, user_id, label, full_address, landmark, latitude, longitude, is_default, created_at)
-             VALUES (?, ?, 'HOME', ?, '', ?, ?, 1, NOW());`,
+              (id, user_id, label, full_address, landmark, latitude, longitude, is_default, is_primary, created_at)
+             VALUES (?, ?, 'HOME', ?, '', ?, ?, 1, 1, NOW());`,
             [`addr-${base36Now()}`, userId, address, lat, lng]
           );
         }
@@ -1015,8 +1032,8 @@ export async function verifyOtp(
           conn,
           `INSERT INTO patients
             (id, user_id, relationship_to_user, patient_full_name, emergency_contact_phone, is_primary_profile, created_at)
-           VALUES (?, ?, 'self', ?, ?, 1, NOW());`,
-          [`pat-${newUid}`, newUid, defaultName, phoneVal]
+           VALUES (?, ?, 'self', ?, NULL, 1, NOW());`,
+          [`pat-${newUid}`, newUid, defaultName]
         );
       } else {
         const provId = `prov-${newUid.slice(-12)}`;
@@ -1200,8 +1217,8 @@ export async function verifyFirebaseTokenAndSyncUser(
           conn,
           `INSERT INTO patients
             (id, user_id, relationship_to_user, patient_full_name, avatar, emergency_contact_phone, is_primary_profile, created_at)
-           VALUES (?, ?, 'self', ?, ?, ?, 1, NOW());`,
-          [`pat-${newUid}`, newUid, displayName, decoded.picture || null, normalizedPhone]
+           VALUES (?, ?, 'self', ?, ?, NULL, 1, NOW());`,
+          [`pat-${newUid}`, newUid, displayName, decoded.picture || null]
         );
       } else {
         const provId = `prov-${newUid.slice(-12)}`;
@@ -1419,6 +1436,159 @@ export async function logoutUser(payload: Record<string, any>): Promise<Record<s
 // ---------------------------------------------------------------------------
 // 8. PATIENT PROFILE & ADDRESS OPERATIONS
 // ---------------------------------------------------------------------------
+function safeIsoUtc(val: unknown): string | null {
+  if (val === null || val === undefined || val === '') return null;
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : val.toISOString();
+  }
+  const s = String(val).trim();
+  if (!s) return null;
+  const d = new Date(s.includes('T') ? s : s.replace(' ', 'T') + (s.endsWith('Z') ? '' : 'Z'));
+  return Number.isNaN(d.getTime()) ? s : d.toISOString();
+}
+
+function computeAgeFromDob(dobStr: string | null): number | null {
+  if (!dobStr) return null;
+  const d = new Date(dobStr);
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  let age = now.getUTCFullYear() - d.getUTCFullYear();
+  const m = now.getUTCMonth() - d.getUTCMonth();
+  if (m < 0 || (m === 0 && now.getUTCDate() < d.getUTCDate())) {
+    age -= 1;
+  }
+  return age >= 0 && age <= 130 ? age : null;
+}
+
+function resolveDobInput(dateOfBirth: unknown, ageVal: unknown): string | null {
+  if (dateOfBirth !== undefined && dateOfBirth !== null && String(dateOfBirth).trim()) {
+    const s = String(dateOfBirth).trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  }
+  if (ageVal !== undefined && ageVal !== null && String(ageVal).trim() !== '') {
+    const parsedAge = Number.parseInt(String(ageVal), 10);
+    if (Number.isFinite(parsedAge) && parsedAge >= 0 && parsedAge <= 125) {
+      const yr = new Date().getUTCFullYear() - parsedAge;
+      return `${yr}-01-01`;
+    }
+  }
+  return null;
+}
+
+function normalizeFamilyRelationship(raw: unknown): string {
+  const s = String(raw || '')
+    .trim()
+    .toLowerCase();
+  if (['father', 'mother', 'parent', 'spouse', 'child', 'sibling', 'other'].includes(s)) {
+    return s;
+  }
+  return 'other';
+}
+
+async function fetchVisitMedicalHistory(
+  conn: DbConnection,
+  patientRecordId: string
+): Promise<Record<string, any>[]> {
+  const rows = await queryAll(
+    conn,
+    `SELECT b.id AS booking_id,
+            b.service_name,
+            b.scheduled_date,
+            b.created_at,
+            b.medical_notes,
+            b.provider_name,
+            b.status,
+            vh.id AS vitals_id,
+            vh.blood_pressure_sys,
+            vh.blood_pressure_dia,
+            vh.heart_rate,
+            vh.temperature_c,
+            vh.spo2,
+            vh.glucose_mg_dl,
+            vh.notes AS vitals_notes,
+            vh.recorded_at
+     FROM bookings b
+     LEFT JOIN patient_vitals_history vh ON vh.booking_id = b.id
+     WHERE b.patient_id = ?
+       AND (
+         (b.medical_notes IS NOT NULL AND TRIM(b.medical_notes) <> '')
+         OR vh.id IS NOT NULL
+       )
+     ORDER BY COALESCE(vh.recorded_at, b.created_at) DESC
+     LIMIT 30;`,
+    [patientRecordId]
+  );
+
+  return rows.map((r) => {
+    const bpSys =
+      r.blood_pressure_sys !== null && r.blood_pressure_sys !== undefined
+        ? Number(r.blood_pressure_sys)
+        : null;
+    const bpDia =
+      r.blood_pressure_dia !== null && r.blood_pressure_dia !== undefined
+        ? Number(r.blood_pressure_dia)
+        : null;
+    const tempC =
+      r.temperature_c !== null && r.temperature_c !== undefined ? Number(r.temperature_c) : null;
+    const tempF =
+      tempC !== null ? Math.round(((tempC * 9.0) / 5.0 + 32.0) * 10) / 10 : null;
+    const recIso = safeIsoUtc(r.recorded_at || r.created_at);
+    const vitalsParts: string[] = [];
+    if (bpSys !== null && bpDia !== null) {
+      vitalsParts.push(`BP ${bpSys}/${bpDia} mmHg`);
+    } else if (bpSys !== null) {
+      vitalsParts.push(`BP ${bpSys} mmHg`);
+    }
+    if (r.heart_rate !== null && r.heart_rate !== undefined) {
+      vitalsParts.push(`Pulse ${r.heart_rate} bpm`);
+    }
+    if (r.spo2 !== null && r.spo2 !== undefined) {
+      vitalsParts.push(`SpO2 ${r.spo2}%`);
+    }
+    if (tempC !== null) {
+      vitalsParts.push(`Temp ${tempC}°C`);
+    }
+    if (r.glucose_mg_dl !== null && r.glucose_mg_dl !== undefined) {
+      vitalsParts.push(`Glucose ${r.glucose_mg_dl} mg/dL`);
+    }
+    const rawNote = String(r.vitals_notes || r.medical_notes || '').trim();
+    const combinedNote = [vitalsParts.join(' • '), rawNote].filter(Boolean).join(' | ');
+
+    return {
+      id: r.vitals_id || `vmh-${r.booking_id}`,
+      source: r.vitals_id ? 'vitals' : 'visit_note',
+      bookingId: r.booking_id,
+      serviceName: r.service_name || 'Clinical Visit',
+      providerName: r.provider_name || 'Care Specialist',
+      note: combinedNote || r.medical_notes || '',
+      status: r.status || 'completed',
+      visitDate: recIso ? recIso.slice(0, 10) : r.scheduled_date ? String(r.scheduled_date).slice(0, 10) : '',
+      recordedAt: recIso,
+      clinicianNotes: rawNote,
+      bookingNotes: r.medical_notes || '',
+      vitals: r.vitals_id
+        ? {
+            bloodPressure:
+              bpSys !== null && bpDia !== null
+                ? `${bpSys}/${bpDia} mmHg`
+                : bpSys !== null
+                ? `${bpSys} mmHg`
+                : null,
+            pulseRate:
+              r.heart_rate !== null && r.heart_rate !== undefined ? `${r.heart_rate} bpm` : null,
+            temperature: tempF !== null ? `${tempF} °F` : null,
+            spO2: r.spo2 !== null && r.spo2 !== undefined ? `${r.spo2}%` : null,
+            bloodSugar:
+              r.glucose_mg_dl !== null && r.glucose_mg_dl !== undefined
+                ? `${r.glucose_mg_dl} mg/dL`
+                : null,
+          }
+        : null,
+      readOnly: true,
+    };
+  });
+}
+
 export async function getPatientProfile(opts: {
   email?: string;
   phone?: string;
@@ -1432,12 +1602,9 @@ export async function getPatientProfile(opts: {
   if (!cleanUid && !cleanEmail && !cleanPhone) return null;
 
   const baseSelect = `
-    SELECT p.*, u.uid AS resolved_uid, u.name AS user_name, u.email AS user_email, u.phone AS user_phone,
-           ua.full_address AS default_address, ua.landmark AS default_landmark,
-           ua.latitude AS default_lat, ua.longitude AS default_lng
+    SELECT p.*, u.uid AS resolved_uid, u.name AS user_name, u.email AS user_email, u.phone AS user_phone
     FROM patients p
     LEFT JOIN users u ON p.user_id = u.uid
-    LEFT JOIN user_addresses ua ON ua.user_id = p.user_id AND ua.is_default = 1
   `;
 
   return withConnection(async (conn) => {
@@ -1445,14 +1612,20 @@ export async function getPatientProfile(opts: {
     if (cleanUid) {
       row = await queryOne(
         conn,
-        `${baseSelect} WHERE p.user_id = ? OR u.uid = ? OR p.id = ? ORDER BY p.created_at DESC LIMIT 1;`,
+        `${baseSelect}
+         WHERE (p.user_id = ? OR u.uid = ? OR p.id = ?)
+         ORDER BY p.is_primary_profile DESC, CASE WHEN p.relationship_to_user = 'self' THEN 0 ELSE 1 END ASC, p.created_at ASC
+         LIMIT 1;`,
         [cleanUid, cleanUid, cleanUid]
       );
     }
     if (!row && cleanEmail) {
       row = await queryOne(
         conn,
-        `${baseSelect} WHERE LOWER(u.email) = ? ORDER BY p.created_at DESC LIMIT 1;`,
+        `${baseSelect}
+         WHERE LOWER(u.email) = ?
+         ORDER BY p.is_primary_profile DESC, CASE WHEN p.relationship_to_user = 'self' THEN 0 ELSE 1 END ASC, p.created_at ASC
+         LIMIT 1;`,
         [cleanEmail]
       );
     }
@@ -1461,13 +1634,19 @@ export async function getPatientProfile(opts: {
       if (last10.length >= 10) {
         row = await queryOne(
           conn,
-          `${baseSelect} WHERE u.phone = ? OR RIGHT(REPLACE(REPLACE(REPLACE(COALESCE(u.phone, ''), '+', ''), ' ', ''), '-', ''), 10) = ? ORDER BY p.created_at DESC LIMIT 1;`,
+          `${baseSelect}
+           WHERE u.phone = ? OR RIGHT(REPLACE(REPLACE(REPLACE(COALESCE(u.phone, ''), '+', ''), ' ', ''), '-', ''), 10) = ?
+           ORDER BY p.is_primary_profile DESC, CASE WHEN p.relationship_to_user = 'self' THEN 0 ELSE 1 END ASC, p.created_at ASC
+           LIMIT 1;`,
           [cleanPhone, last10]
         );
       } else {
         row = await queryOne(
           conn,
-          `${baseSelect} WHERE u.phone = ? ORDER BY p.created_at DESC LIMIT 1;`,
+          `${baseSelect}
+           WHERE u.phone = ?
+           ORDER BY p.is_primary_profile DESC, CASE WHEN p.relationship_to_user = 'self' THEN 0 ELSE 1 END ASC, p.created_at ASC
+           LIMIT 1;`,
           [cleanPhone]
         );
       }
@@ -1501,7 +1680,7 @@ export async function getPatientProfile(opts: {
 
       const addrRow = await queryOne(
         conn,
-        'SELECT full_address, landmark, latitude, longitude FROM user_addresses WHERE user_id = ? ORDER BY is_default DESC, created_at ASC LIMIT 1;',
+        'SELECT full_address, landmark, latitude, longitude FROM user_addresses WHERE user_id = ? ORDER BY is_primary DESC, is_default DESC, created_at ASC LIMIT 1;',
         [uRow.uid]
       );
       return {
@@ -1520,15 +1699,23 @@ export async function getPatientProfile(opts: {
         bloodGroup: '',
         allergies: '',
         medicalHistory: '',
+        visitMedicalHistory: [],
         emergencyContact: {
           name: '',
-          relationship: 'self',
-          phone: uRow.phone || '',
+          relationship: '',
+          phone: '',
         },
         insuranceProvider: '',
         insurancePolicyNumber: '',
       };
     }
+
+    const resolvedUid = String(row.user_id || row.resolved_uid || row.id);
+    const addrRow = await queryOne(
+      conn,
+      'SELECT full_address, landmark, latitude, longitude FROM user_addresses WHERE user_id = ? ORDER BY is_primary DESC, is_default DESC, created_at ASC LIMIT 1;',
+      [resolvedUid]
+    );
 
     const dob = row.date_of_birth;
     const dobStr = dob instanceof Date ? dob.toISOString().slice(0, 10) : dob ? String(dob).slice(0, 10) : null;
@@ -1542,26 +1729,28 @@ export async function getPatientProfile(opts: {
       .filter(Boolean)
       .join(', ');
 
+    const visitMedicalHistory = await fetchVisitMedicalHistory(conn, String(row.id));
+
     return {
-      id: row.user_id || row.resolved_uid || row.id,
+      id: resolvedUid,
       patientRecordId: row.id,
       name: row.patient_full_name || row.user_name || '',
       email: row.user_email || '',
-      phone: row.user_phone || row.emergency_contact_phone || '',
+      phone: row.user_phone || '',
       avatar: row.avatar || '',
-      address: row.default_address || '',
-      landmark: row.default_landmark || '',
-      latitude: row.default_lat != null ? Number(row.default_lat) : null,
-      longitude: row.default_lng != null ? Number(row.default_lng) : null,
+      address: addrRow?.full_address || '',
+      landmark: addrRow?.landmark || '',
+      latitude: addrRow?.latitude != null ? Number(addrRow.latitude) : null,
+      longitude: addrRow?.longitude != null ? Number(addrRow.longitude) : null,
       gender: row.gender || '',
       dateOfBirth: dobStr,
       bloodGroup: row.blood_group || '',
       allergies: allergiesStr,
       medicalHistory: row.medical_notes || '',
+      visitMedicalHistory,
       emergencyContact: {
         name: row.emergency_contact_name || '',
-        relationship:
-          row.emergency_contact_relationship || row.relationship_to_user || 'self',
+        relationship: row.emergency_contact_relationship || '',
         phone: row.emergency_contact_phone || '',
       },
       insuranceProvider: row.insurance_provider || '',
@@ -1574,7 +1763,8 @@ export async function updatePatientProfile(
   payload: Record<string, any>
 ): Promise<Record<string, any>> {
   const email = String(payload.email || '').trim().toLowerCase();
-  const rawPhone = String(payload.phone || '').trim();
+  const hasPhone = Object.prototype.hasOwnProperty.call(payload, 'phone');
+  const rawPhone = hasPhone ? String(payload.phone || '').trim() : '';
   let phone = rawPhone;
   if (rawPhone) {
     try {
@@ -1584,33 +1774,49 @@ export async function updatePatientProfile(
     }
   }
   const uid = String(payload.uid || payload.id || '').trim();
-  const name = String(payload.name || 'Patient User').trim();
+  const hasName = Object.prototype.hasOwnProperty.call(payload, 'name');
+  const rawName = hasName ? String(payload.name || '').trim() : '';
 
-  const ecObj =
-    payload.emergencyContact && typeof payload.emergencyContact === 'object'
-      ? payload.emergencyContact
-      : {};
-  const ecName =
-    (payload.emergencyContactName !== undefined ? payload.emergencyContactName : ecObj.name) ||
-    '';
-  const ecRel =
-    (payload.emergencyContactRelationship !== undefined
-      ? payload.emergencyContactRelationship
-      : ecObj.relationship) || '';
-  const ecPhone =
-    (payload.emergencyContactPhone !== undefined
-      ? payload.emergencyContactPhone
-      : ecObj.phone) ||
-    phone ||
-    '';
+  const hasEcObj = Boolean(payload.emergencyContact && typeof payload.emergencyContact === 'object');
+  const ecObj = hasEcObj ? payload.emergencyContact : {};
+  const hasEcName =
+    Object.prototype.hasOwnProperty.call(payload, 'emergencyContactName') ||
+    (hasEcObj && Object.prototype.hasOwnProperty.call(ecObj, 'name'));
+  const hasEcRel =
+    Object.prototype.hasOwnProperty.call(payload, 'emergencyContactRelationship') ||
+    (hasEcObj && Object.prototype.hasOwnProperty.call(ecObj, 'relationship'));
+  const hasEcPhone =
+    Object.prototype.hasOwnProperty.call(payload, 'emergencyContactPhone') ||
+    (hasEcObj && Object.prototype.hasOwnProperty.call(ecObj, 'phone'));
+
+  const ecName = hasEcName
+    ? String(
+        payload.emergencyContactName !== undefined ? payload.emergencyContactName : ecObj.name || ''
+      ).trim()
+    : undefined;
+  const ecRel = hasEcRel
+    ? String(
+        payload.emergencyContactRelationship !== undefined
+          ? payload.emergencyContactRelationship
+          : ecObj.relationship || ''
+      ).trim()
+    : undefined;
+  const ecPhone = hasEcPhone
+    ? String(
+        payload.emergencyContactPhone !== undefined
+          ? payload.emergencyContactPhone
+          : ecObj.phone || ''
+      ).trim()
+    : undefined;
 
   const hasAvatar = Object.prototype.hasOwnProperty.call(payload, 'avatar');
   const avatarVal = hasAvatar ? String(payload.avatar || '') : null;
-
-  const relNorm = String(ecRel).trim().toLowerCase();
-  const relEnum = ['self', 'parent', 'spouse', 'child', 'sibling', 'other'].includes(relNorm)
-    ? relNorm
-    : 'self';
+  const hasGender = Object.prototype.hasOwnProperty.call(payload, 'gender');
+  const hasDob = Object.prototype.hasOwnProperty.call(payload, 'dateOfBirth');
+  const hasBloodGroup = Object.prototype.hasOwnProperty.call(payload, 'bloodGroup');
+  const hasMedicalHistory = Object.prototype.hasOwnProperty.call(payload, 'medicalHistory');
+  const hasInsProvider = Object.prototype.hasOwnProperty.call(payload, 'insuranceProvider');
+  const hasInsPolicy = Object.prototype.hasOwnProperty.call(payload, 'insurancePolicyNumber');
 
   return withTransaction(async (conn) => {
     let userRow: Record<string, any> | null = null;
@@ -1623,26 +1829,59 @@ export async function updatePatientProfile(
       userRow = await queryOne(conn, 'SELECT * FROM users WHERE phone = ? LIMIT 1;', [phone]);
 
     const resolvedUid = String(userRow?.uid || uid || `usr-${base36Now()}`);
+    const resolvedName = rawName || String(userRow?.name || '').trim() || 'Patient';
+
     if (userRow) {
-      await executeStmt(
-        conn,
-        "UPDATE users SET name = COALESCE(?, name), phone = COALESCE(NULLIF(?, ''), phone) WHERE uid = ?;",
-        [name, phone, resolvedUid]
-      );
+      if (hasName || hasPhone) {
+        await executeStmt(
+          conn,
+          "UPDATE users SET name = COALESCE(NULLIF(?, ''), name), phone = CASE WHEN ? = 1 THEN NULLIF(?, '') ELSE phone END WHERE uid = ?;",
+          [rawName, hasPhone ? 1 : 0, phone, resolvedUid]
+        );
+      }
     } else {
       const resolvedEmail = email || null;
       await executeStmt(
         conn,
         "INSERT INTO users (uid, email, name, phone, role, created_at) VALUES (?, ?, ?, ?, 'patient', NOW());",
-        [resolvedUid, resolvedEmail, name, phone]
+        [resolvedUid, resolvedEmail, resolvedName, phone || null]
       );
     }
 
-    const patRow = await queryOne(conn, 'SELECT id FROM patients WHERE user_id = ? LIMIT 1;', [
-      resolvedUid,
-    ]);
+    const patRow = await queryOne(
+      conn,
+      `SELECT * FROM patients
+       WHERE user_id = ?
+       ORDER BY is_primary_profile DESC, CASE WHEN relationship_to_user = 'self' THEN 0 ELSE 1 END ASC, created_at ASC
+       LIMIT 1;`,
+      [resolvedUid]
+    );
     const patId = patRow ? String(patRow.id) : `pat-${resolvedUid}`;
-    const dobVal = payload.dateOfBirth || null;
+
+    const nextFullName = hasName
+      ? resolvedName
+      : String(patRow?.patient_full_name || resolvedName).trim();
+    const nextGender = hasGender ? payload.gender || null : patRow?.gender ?? null;
+    const existingDob =
+      patRow?.date_of_birth instanceof Date
+        ? patRow.date_of_birth.toISOString().slice(0, 10)
+        : patRow?.date_of_birth
+        ? String(patRow.date_of_birth).slice(0, 10)
+        : null;
+    const nextDob = hasDob ? payload.dateOfBirth || null : existingDob;
+    const nextBloodGroup = hasBloodGroup ? payload.bloodGroup || null : patRow?.blood_group ?? null;
+    const nextEcName = hasEcName ? ecName || null : patRow?.emergency_contact_name ?? null;
+    const nextEcRel = hasEcRel ? ecRel || null : patRow?.emergency_contact_relationship ?? null;
+    const nextEcPhone = hasEcPhone ? ecPhone || null : patRow?.emergency_contact_phone ?? null;
+    const nextMedNotes = hasMedicalHistory
+      ? payload.medicalHistory || null
+      : patRow?.medical_notes ?? null;
+    const nextInsProv = hasInsProvider
+      ? payload.insuranceProvider || null
+      : patRow?.insurance_provider ?? null;
+    const nextInsPol = hasInsPolicy
+      ? payload.insurancePolicyNumber || null
+      : patRow?.insurance_policy_number ?? null;
 
     if (patRow) {
       await executeStmt(
@@ -1653,7 +1892,8 @@ export async function updatePatientProfile(
              gender = ?,
              date_of_birth = ?,
              blood_group = ?,
-             relationship_to_user = ?,
+             relationship_to_user = 'self',
+             is_primary_profile = 1,
              emergency_contact_name = ?,
              emergency_contact_relationship = ?,
              emergency_contact_phone = ?,
@@ -1662,19 +1902,18 @@ export async function updatePatientProfile(
              insurance_policy_number = ?
          WHERE id = ?;`,
         [
-          name,
+          nextFullName,
           hasAvatar ? 1 : 0,
           avatarVal,
-          payload.gender || null,
-          dobVal,
-          payload.bloodGroup || null,
-          relEnum,
-          ecName || null,
-          ecRel || null,
-          ecPhone || null,
-          payload.medicalHistory || null,
-          payload.insuranceProvider || null,
-          payload.insurancePolicyNumber || null,
+          nextGender,
+          nextDob,
+          nextBloodGroup,
+          nextEcName,
+          nextEcRel,
+          nextEcPhone,
+          nextMedNotes,
+          nextInsProv,
+          nextInsPol,
           patId,
         ]
       );
@@ -1685,22 +1924,21 @@ export async function updatePatientProfile(
           (id, user_id, relationship_to_user, patient_full_name, avatar, gender, date_of_birth,
            blood_group, emergency_contact_name, emergency_contact_relationship, emergency_contact_phone,
            medical_notes, insurance_provider, insurance_policy_number, is_primary_profile, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW());`,
+         VALUES (?, ?, 'self', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NOW());`,
         [
           patId,
           resolvedUid,
-          relEnum,
-          name,
+          nextFullName,
           avatarVal,
-          payload.gender || null,
-          dobVal,
-          payload.bloodGroup || null,
-          ecName || null,
-          ecRel || null,
-          ecPhone || null,
-          payload.medicalHistory || null,
-          payload.insuranceProvider || null,
-          payload.insurancePolicyNumber || null,
+          nextGender,
+          nextDob,
+          nextBloodGroup,
+          nextEcName,
+          nextEcRel,
+          nextEcPhone,
+          nextMedNotes,
+          nextInsProv,
+          nextInsPol,
         ]
       );
     }
@@ -1727,7 +1965,7 @@ export async function updatePatientProfile(
     if (payload.address) {
       const defAddr = await queryOne(
         conn,
-        'SELECT id FROM user_addresses WHERE user_id = ? AND is_default = 1 LIMIT 1;',
+        'SELECT id FROM user_addresses WHERE user_id = ? ORDER BY is_primary DESC, is_default DESC, created_at ASC LIMIT 1;',
         [resolvedUid]
       );
       if (defAddr) {
@@ -1744,8 +1982,8 @@ export async function updatePatientProfile(
       } else {
         await executeStmt(
           conn,
-          `INSERT INTO user_addresses (id, user_id, label, full_address, landmark, latitude, longitude, is_default, created_at)
-           VALUES (?, ?, 'HOME', ?, ?, ?, ?, 1, NOW());`,
+          `INSERT INTO user_addresses (id, user_id, label, full_address, landmark, latitude, longitude, is_default, is_primary, created_at)
+           VALUES (?, ?, 'HOME', ?, ?, ?, ?, 1, 1, NOW());`,
           [
             `addr-${base36Now()}`,
             resolvedUid,
@@ -1769,24 +2007,248 @@ export async function updatePatientProfile(
   });
 }
 
+function formatFamilyMemberRow(
+  r: DbRow,
+  allergiesList: string[] = []
+): Record<string, any> {
+  const dobRaw = r.date_of_birth;
+  const dobStr =
+    dobRaw instanceof Date
+      ? dobRaw.toISOString().slice(0, 10)
+      : dobRaw
+      ? String(dobRaw).slice(0, 10)
+      : null;
+  const age = computeAgeFromDob(dobStr);
+  return {
+    id: r.id,
+    userId: r.user_id,
+    name: r.patient_full_name || '',
+    relationship: r.relationship_to_user || 'other',
+    gender: r.gender || '',
+    dateOfBirth: dobStr,
+    age,
+    bloodGroup: r.blood_group || '',
+    allergies: allergiesList.join(', '),
+    medicalHistory: r.medical_notes || '',
+    createdAt: safeIsoUtc(r.created_at),
+  };
+}
+
+export async function getFamilyMembers(uid: string): Promise<Record<string, any>[]> {
+  return withConnection(async (conn) => {
+    const rows = await queryAll(
+      conn,
+      `SELECT * FROM patients
+       WHERE user_id = ?
+         AND is_primary_profile = 0
+         AND relationship_to_user <> 'self'
+       ORDER BY created_at ASC;`,
+      [uid]
+    );
+    if (!rows.length) return [];
+    const ids = rows.map((r) => String(r.id));
+    const ph = ids.map(() => '?').join(', ');
+    const allergyRows = await queryAll(
+      conn,
+      `SELECT patient_id, allergen FROM patient_allergies WHERE patient_id IN (${ph}) ORDER BY id ASC;`,
+      ids
+    );
+    const allergiesByPat: Record<string, string[]> = {};
+    for (const ar of allergyRows) {
+      const pid = String(ar.patient_id || '');
+      if (pid && ar.allergen) {
+        if (!allergiesByPat[pid]) allergiesByPat[pid] = [];
+        allergiesByPat[pid].push(String(ar.allergen));
+      }
+    }
+    return rows.map((r) => formatFamilyMemberRow(r, allergiesByPat[String(r.id)] || []));
+  });
+}
+
+export async function createFamilyMember(
+  uid: string,
+  payload: Record<string, any>
+): Promise<Record<string, any>> {
+  const name = String(payload.name || payload.patientFullName || '').trim();
+  if (!name) {
+    throw new Error('Family member name is required.');
+  }
+  const relationship = normalizeFamilyRelationship(payload.relationship);
+  const gender = String(payload.gender || '').trim() || null;
+  const dobVal = resolveDobInput(payload.dateOfBirth, payload.age);
+  const bloodGroup = String(payload.bloodGroup || '').trim() || null;
+  const medicalNotes = String(payload.medicalHistory || payload.medicalNotes || '').trim() || null;
+  const rawAllergies = String(payload.allergies || '').trim();
+  const memberId = `fam-${base36Now()}-${randomInt(100, 999)}`;
+
+  await withTransaction(async (conn) => {
+    const uExists = await queryOne(conn, 'SELECT uid FROM users WHERE uid = ? LIMIT 1;', [uid]);
+    if (!uExists) {
+      throw new Error('Account user not found.');
+    }
+    await executeStmt(
+      conn,
+      `INSERT INTO patients
+         (id, user_id, relationship_to_user, patient_full_name, gender, date_of_birth,
+          blood_group, medical_notes, is_primary_profile, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NOW());`,
+      [memberId, uid, relationship, name, gender, dobVal, bloodGroup, medicalNotes]
+    );
+    if (rawAllergies) {
+      for (const item of rawAllergies.split(',')) {
+        const cleaned = item.trim();
+        if (cleaned) {
+          await executeStmt(
+            conn,
+            'INSERT IGNORE INTO patient_allergies (patient_id, allergen) VALUES (?, ?);',
+            [memberId, cleaned.slice(0, 255)]
+          );
+        }
+      }
+    }
+  });
+
+  const members = await getFamilyMembers(uid);
+  const created = members.find((m) => m.id === memberId);
+  if (created) return created;
+  return {
+    id: memberId,
+    userId: uid,
+    name,
+    relationship,
+    gender: gender || '',
+    dateOfBirth: dobVal,
+    age: computeAgeFromDob(dobVal),
+    bloodGroup: bloodGroup || '',
+    allergies: rawAllergies,
+    medicalHistory: medicalNotes || '',
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export async function updateFamilyMember(
+  uid: string,
+  memberId: string,
+  payload: Record<string, any>
+): Promise<Record<string, any> | null> {
+  return withTransaction(async (conn) => {
+    const existing = await queryOne(
+      conn,
+      "SELECT * FROM patients WHERE id = ? AND user_id = ? AND is_primary_profile = 0 AND relationship_to_user <> 'self' LIMIT 1;",
+      [memberId, uid]
+    );
+    if (!existing) return null;
+
+    const name = Object.prototype.hasOwnProperty.call(payload, 'name')
+      ? String(payload.name || '').trim()
+      : String(existing.patient_full_name || '');
+    if (!name) {
+      throw new Error('Family member name is required.');
+    }
+    const relationship = Object.prototype.hasOwnProperty.call(payload, 'relationship')
+      ? normalizeFamilyRelationship(payload.relationship)
+      : String(existing.relationship_to_user || 'other');
+    const gender = Object.prototype.hasOwnProperty.call(payload, 'gender')
+      ? String(payload.gender || '').trim() || null
+      : existing.gender ?? null;
+    const existingDob =
+      existing.date_of_birth instanceof Date
+        ? existing.date_of_birth.toISOString().slice(0, 10)
+        : existing.date_of_birth
+        ? String(existing.date_of_birth).slice(0, 10)
+        : null;
+    const dobVal =
+      Object.prototype.hasOwnProperty.call(payload, 'dateOfBirth') ||
+      Object.prototype.hasOwnProperty.call(payload, 'age')
+        ? resolveDobInput(payload.dateOfBirth, payload.age)
+        : existingDob;
+    const bloodGroup = Object.prototype.hasOwnProperty.call(payload, 'bloodGroup')
+      ? String(payload.bloodGroup || '').trim() || null
+      : existing.blood_group ?? null;
+    const medicalNotes =
+      Object.prototype.hasOwnProperty.call(payload, 'medicalHistory') ||
+      Object.prototype.hasOwnProperty.call(payload, 'medicalNotes')
+        ? String(payload.medicalHistory ?? payload.medicalNotes ?? '').trim() || null
+        : existing.medical_notes ?? null;
+
+    await executeStmt(
+      conn,
+      `UPDATE patients
+       SET patient_full_name = ?,
+           relationship_to_user = ?,
+           gender = ?,
+           date_of_birth = ?,
+           blood_group = ?,
+           medical_notes = ?
+       WHERE id = ? AND user_id = ?;`,
+      [name, relationship, gender, dobVal, bloodGroup, medicalNotes, memberId, uid]
+    );
+
+    if (Object.prototype.hasOwnProperty.call(payload, 'allergies')) {
+      const rawAllergies = String(payload.allergies || '').trim();
+      await executeStmt(conn, 'DELETE FROM patient_allergies WHERE patient_id = ?;', [memberId]);
+      if (rawAllergies) {
+        for (const item of rawAllergies.split(',')) {
+          const cleaned = item.trim();
+          if (cleaned) {
+            await executeStmt(
+              conn,
+              'INSERT IGNORE INTO patient_allergies (patient_id, allergen) VALUES (?, ?);',
+              [memberId, cleaned.slice(0, 255)]
+            );
+          }
+        }
+      }
+    }
+
+    const updated = await queryOne(conn, 'SELECT * FROM patients WHERE id = ? LIMIT 1;', [memberId]);
+    const allergyRows = await queryAll(
+      conn,
+      'SELECT allergen FROM patient_allergies WHERE patient_id = ? ORDER BY id ASC;',
+      [memberId]
+    );
+    return updated
+      ? formatFamilyMemberRow(
+          updated,
+          allergyRows.map((a) => String(a.allergen)).filter(Boolean)
+        )
+      : null;
+  });
+}
+
+export async function deleteFamilyMember(uid: string, memberId: string): Promise<boolean> {
+  const affected = await withConnection((conn) =>
+    executeStmt(
+      conn,
+      "DELETE FROM patients WHERE id = ? AND user_id = ? AND is_primary_profile = 0 AND relationship_to_user <> 'self';",
+      [memberId, uid]
+    )
+  );
+  return affected > 0;
+}
+
 export async function getUserAddresses(uid: string): Promise<Record<string, any>[]> {
   const rows = await withConnection((conn) =>
     queryAll(
       conn,
-      'SELECT * FROM user_addresses WHERE user_id = ? ORDER BY is_default DESC, created_at ASC;',
+      'SELECT * FROM user_addresses WHERE user_id = ? ORDER BY is_primary DESC, is_default DESC, created_at ASC;',
       [uid]
     )
   );
-  return rows.map((r) => ({
-    id: r.id,
-    label: r.label || 'HOME',
-    address: r.full_address || '',
-    fullAddress: r.full_address || '',
-    landmark: r.landmark || '',
-    latitude: r.latitude != null ? Number(r.latitude) : null,
-    longitude: r.longitude != null ? Number(r.longitude) : null,
-    isDefault: Boolean(r.is_default),
-  }));
+  return rows.map((r) => {
+    const primary = Boolean(r.is_primary) || Boolean(r.is_default);
+    return {
+      id: r.id,
+      label: r.label || 'HOME',
+      address: r.full_address || '',
+      fullAddress: r.full_address || '',
+      landmark: r.landmark || '',
+      latitude: r.latitude != null ? Number(r.latitude) : null,
+      longitude: r.longitude != null ? Number(r.longitude) : null,
+      isDefault: primary,
+      isPrimary: primary,
+    };
+  });
 }
 
 export async function addUserAddress(
@@ -1794,12 +2256,15 @@ export async function addUserAddress(
   data: Record<string, any>
 ): Promise<Record<string, any>> {
   const newId = `addr-${base36Now()}`;
-  const addrText = String(data.address || data.fullAddress || '');
-  const label = String(data.label || 'HOME');
-  const landmark = String(data.landmark || '');
-  const isDefault = Boolean(data.isDefault);
+  const addrText = String(data.address || data.fullAddress || '').trim();
+  const label = String(data.label || 'HOME').trim() || 'HOME';
+  const landmark = String(data.landmark || '').trim();
+  const requestedPrimary = Boolean(
+    data.isPrimary ?? data.is_primary ?? data.isDefault ?? data.is_default
+  );
   const lat = parseCoord(data.latitude ?? data.lat);
   const lng = parseCoord(data.longitude ?? data.lng);
+  let finalPrimary = requestedPrimary;
 
   await withTransaction(async (conn) => {
     const uExists = await queryOne(conn, 'SELECT uid FROM users WHERE uid = ? LIMIT 1;', [uid]);
@@ -1810,14 +2275,27 @@ export async function addUserAddress(
         [uid]
       );
     }
-    if (isDefault) {
-      await executeStmt(conn, 'UPDATE user_addresses SET is_default = 0 WHERE user_id = ?;', [uid]);
+    const existingCountRow = await queryOne(
+      conn,
+      'SELECT COUNT(*) AS cnt FROM user_addresses WHERE user_id = ?;',
+      [uid]
+    );
+    const hasExisting = Number(existingCountRow?.cnt || 0) > 0;
+    if (!hasExisting) {
+      finalPrimary = true;
+    }
+    if (finalPrimary) {
+      await executeStmt(
+        conn,
+        'UPDATE user_addresses SET is_default = 0, is_primary = 0 WHERE user_id = ?;',
+        [uid]
+      );
     }
     await executeStmt(
       conn,
-      `INSERT INTO user_addresses (id, user_id, label, full_address, landmark, latitude, longitude, is_default, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW());`,
-      [newId, uid, label, addrText, landmark, lat, lng, isDefault ? 1 : 0]
+      `INSERT INTO user_addresses (id, user_id, label, full_address, landmark, latitude, longitude, is_default, is_primary, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW());`,
+      [newId, uid, label, addrText, landmark, lat, lng, finalPrimary ? 1 : 0, finalPrimary ? 1 : 0]
     );
   });
 
@@ -1829,7 +2307,8 @@ export async function addUserAddress(
     landmark,
     latitude: lat,
     longitude: lng,
-    isDefault,
+    isDefault: finalPrimary,
+    isPrimary: finalPrimary,
   };
 }
 
@@ -1837,20 +2316,55 @@ export async function setDefaultUserAddress(
   uid: string,
   addressId: string
 ): Promise<boolean> {
-  await withTransaction(async (conn) => {
-    await executeStmt(conn, 'UPDATE user_addresses SET is_default = 0 WHERE user_id = ?;', [uid]);
-    await executeStmt(
+  return withTransaction(async (conn) => {
+    const target = await queryOne(
       conn,
-      'UPDATE user_addresses SET is_default = 1 WHERE user_id = ? AND id = ?;',
+      'SELECT id FROM user_addresses WHERE user_id = ? AND id = ? LIMIT 1;',
       [uid, addressId]
     );
+    if (!target) return false;
+    await executeStmt(
+      conn,
+      'UPDATE user_addresses SET is_default = 0, is_primary = 0 WHERE user_id = ?;',
+      [uid]
+    );
+    await executeStmt(
+      conn,
+      'UPDATE user_addresses SET is_default = 1, is_primary = 1 WHERE user_id = ? AND id = ?;',
+      [uid, addressId]
+    );
+    return true;
   });
-  return true;
 }
 
+export const setPrimaryUserAddress = setDefaultUserAddress;
+
 export async function deleteUserAddress(uid: string, addressId: string): Promise<boolean> {
-  await withConnection((conn) =>
-    executeStmt(conn, 'DELETE FROM user_addresses WHERE user_id = ? AND id = ?;', [uid, addressId])
-  );
-  return true;
+  return withTransaction(async (conn) => {
+    const existing = await queryOne(
+      conn,
+      'SELECT id, is_primary, is_default FROM user_addresses WHERE user_id = ? AND id = ? LIMIT 1;',
+      [uid, addressId]
+    );
+    if (!existing) return false;
+    await executeStmt(conn, 'DELETE FROM user_addresses WHERE user_id = ? AND id = ?;', [
+      uid,
+      addressId,
+    ]);
+    if (Boolean(existing.is_primary) || Boolean(existing.is_default)) {
+      const nextAddr = await queryOne(
+        conn,
+        'SELECT id FROM user_addresses WHERE user_id = ? ORDER BY created_at ASC LIMIT 1;',
+        [uid]
+      );
+      if (nextAddr?.id) {
+        await executeStmt(
+          conn,
+          'UPDATE user_addresses SET is_default = 1, is_primary = 1 WHERE id = ?;',
+          [nextAddr.id]
+        );
+      }
+    }
+    return true;
+  });
 }

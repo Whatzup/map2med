@@ -50,6 +50,10 @@ const AppContent: React.FC = () => {
     clearCart,
     deliveryAddress,
     setDeliveryAddress,
+    isAddressModalOpen,
+    addressModalStartInAddMode,
+    openAddressModal,
+    closeAddressModal,
     submitOrderFromCart,
     assignSpecialistToActiveBooking,
     startActiveBookingService,
@@ -125,7 +129,6 @@ const AppContent: React.FC = () => {
   });
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [isSpecialistDetailsOpen, setIsSpecialistDetailsOpen] = useState(false);
-  const [isAddressModalOpen, setIsAddressModalOpen] = useState(false);
   const [isPaymentStep, setIsPaymentStep] = useState(false);
 
   const handleOpenSpecialistCall = () => {
@@ -233,7 +236,7 @@ const AppContent: React.FC = () => {
           }}
           isInCart={cartItems.some(c => c.service.id === viewingServiceDetails.id)}
           deliveryAddress={deliveryAddress}
-          onAddressClick={() => setIsAddressModalOpen(true)}
+          onAddressClick={() => openAddressModal(false)}
           onCallSupportClick={handleOpenSupportCall}
         />
       );
@@ -249,7 +252,7 @@ const AppContent: React.FC = () => {
           deliveryAddress={deliveryAddress}
           initialMethod={cartBookingMeta?.preferredPaymentMethod}
           initialGateway={cartBookingMeta?.preferredGateway}
-          onAddressClick={() => setIsAddressModalOpen(true)}
+          onAddressClick={() => openAddressModal(false)}
           onCallSupportClick={handleOpenSupportCall}
           onBackToCart={() => setIsPaymentStep(false)}
           onPaymentSuccess={async (method, details) => {
@@ -305,7 +308,7 @@ const AppContent: React.FC = () => {
               setFlowCurrentScreen(targetStep);
               setActiveTab('orders');
             }}
-            onAddressClick={() => setIsAddressModalOpen(true)}
+            onAddressClick={() => openAddressModal(false)}
             onCallSupportClick={handleOpenSupportCall}
             onTabChange={handleBottomTabChange}
             cartCount={cartItems.reduce((acc, i) => acc + i.quantity, 0)}
@@ -334,7 +337,7 @@ const AppContent: React.FC = () => {
               setFlowCurrentScreen(1);
               setActiveTab('home');
             }}
-            onAddressClick={() => setIsAddressModalOpen(true)}
+            onAddressClick={() => openAddressModal(false)}
             onCallSupportClick={handleOpenSupportCall}
             onTabChange={handleBottomTabChange}
             deliveryAddress={deliveryAddress}
@@ -349,7 +352,7 @@ const AppContent: React.FC = () => {
               setFlowCurrentScreen(4);
               setActiveTab('orders');
             }}
-            onAddressClick={() => setIsAddressModalOpen(true)}
+            onAddressClick={() => openAddressModal(false)}
             onCallSupportClick={handleOpenSupportCall}
             onTabChange={handleBottomTabChange}
             deliveryAddress={deliveryAddress}
@@ -368,7 +371,7 @@ const AppContent: React.FC = () => {
             onSpecialistArrived={() => {
               startActiveBookingService();
             }}
-            onAddressClick={() => setIsAddressModalOpen(true)}
+            onAddressClick={() => openAddressModal(false)}
             onCallSupportClick={handleOpenSupportCall}
             onTabChange={handleBottomTabChange}
             deliveryAddress={deliveryAddress}
@@ -381,7 +384,7 @@ const AppContent: React.FC = () => {
             onCallSpecialist={handleOpenSpecialistCall}
             onChatSpecialist={() => setIsChatOpen(true)}
             onViewDetails={() => setIsSpecialistDetailsOpen(true)}
-            onAddressClick={() => setIsAddressModalOpen(true)}
+            onAddressClick={() => openAddressModal(false)}
             onCallSupportClick={handleOpenSupportCall}
             onResetFlow={() => {
               resetBookingFlow();
@@ -407,7 +410,7 @@ const AppContent: React.FC = () => {
               setFlowCurrentScreen(step || 4);
               setActiveTab('orders');
             }}
-            onAddressClick={() => setIsAddressModalOpen(true)}
+            onAddressClick={() => openAddressModal(false)}
             onCallSupportClick={handleOpenSupportCall}
             onTabChange={handleBottomTabChange}
             cartCount={cartItems.reduce((acc, i) => acc + i.quantity, 0)}
@@ -526,9 +529,10 @@ const AppContent: React.FC = () => {
         />
         <AddressModal
           isOpen={isAddressModalOpen}
-          onClose={() => setIsAddressModalOpen(false)}
+          onClose={closeAddressModal}
           selectedAddress={deliveryAddress}
           onSelectAddress={(addr) => setDeliveryAddress(addr)}
+          initialAddMode={addressModalStartInAddMode}
         />
         <RateVisitModal
           booking={autoRatingBooking}

@@ -4,6 +4,7 @@ import {
   ServiceItem, 
   ServiceCategoryGroup,
   CareDurationPlan,
+  FamilyMemberProfile,
   HealthcareProvider, 
   Booking, 
   BookingStatus, 
@@ -126,6 +127,12 @@ interface CareXContextType {
   selectedAddress: SavedAddress | null;
   setSelectedAddress: (addr: SavedAddress | null) => void;
   addSavedAddress: (addr: Omit<SavedAddress, 'id'>) => Promise<SavedAddress> | SavedAddress;
+  setPrimaryAddress: (addressId: string) => Promise<void>;
+  deleteSavedAddress: (addressId: string) => Promise<void>;
+  isAddressModalOpen: boolean;
+  addressModalStartInAddMode: boolean;
+  openAddressModal: (startInAddMode?: boolean) => void;
+  closeAddressModal: () => void;
 
   // Service Mode (Instant Paramedic vs. Schedule for Later)
   serviceMode: 'instant' | 'scheduled';
@@ -204,16 +211,43 @@ interface CareXContextType {
   deleteService: (serviceId: string) => Promise<void>;
   resetDatabase: () => Promise<void>;
   
-  // Profile Management (Patient & Provider)
+  // Profile Management (Patient & Provider) & Family Members
   patientVitals: PatientVitalRecord[];
+  familyMembers: FamilyMemberProfile[];
   isLoadingMedicalRecords: boolean;
   refreshPatientMedicalRecords: (patientIdOverride?: string) => Promise<void>;
+  fetchFamilyMembers: (uidOverride?: string) => Promise<FamilyMemberProfile[]>;
+  addFamilyMember: (payload: {
+    name: string;
+    relationship: string;
+    gender?: string;
+    dateOfBirth?: string;
+    age?: number;
+    bloodGroup?: string;
+    allergies?: string;
+    medicalHistory?: string;
+  }) => Promise<FamilyMemberProfile>;
+  editFamilyMember: (
+    memberId: string,
+    payload: Partial<{
+      name: string;
+      relationship: string;
+      gender: string;
+      dateOfBirth: string;
+      age: number;
+      bloodGroup: string;
+      allergies: string;
+      medicalHistory: string;
+    }>
+  ) => Promise<FamilyMemberProfile>;
+  removeFamilyMember: (memberId: string) => Promise<void>;
   updatePatientProfile: (updatedData: Partial<PatientUser>) => Promise<void>;
   addPatientPrescription: (
     name: string,
     doctor: string,
-    options?: { dosage?: string; frequency?: string; durationDays?: number; instructions?: string }
+    options?: { dosage?: string; frequency?: string; durationDays?: number; instructions?: string; familyMemberId?: string }
   ) => Promise<void>;
+  deletePatientPrescription: (rxId: string) => Promise<void>;
   updateProviderProfile: (providerId: string, updatedData: Partial<HealthcareProvider>) => Promise<void>;
   requestProviderPayout: (providerId: string, amount: number) => Promise<void>;
   uploadProviderCredential: (providerId: string, docType: string, fileName: string) => Promise<void>;
@@ -454,7 +488,20 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const clearDbError = useCallback(() => setDbError(null), []);
 
   const [patientVitals, setPatientVitals] = useState<PatientVitalRecord[]>([]);
+  const [familyMembers, setFamilyMembers] = useState<FamilyMemberProfile[]>([]);
   const [isLoadingMedicalRecords, setIsLoadingMedicalRecords] = useState<boolean>(false);
+  const [isAddressModalOpen, setIsAddressModalOpen] = useState<boolean>(false);
+  const [addressModalStartInAddMode, setAddressModalStartInAddMode] = useState<boolean>(false);
+
+  const openAddressModal = useCallback((startInAddMode: boolean = false) => {
+    setAddressModalStartInAddMode(Boolean(startInAddMode));
+    setIsAddressModalOpen(true);
+  }, []);
+
+  const closeAddressModal = useCallback(() => {
+    setIsAddressModalOpen(false);
+    setAddressModalStartInAddMode(false);
+  }, []);
 
   const [patientUser, setPatientUserState] = useState<PatientUser>(() => {
     const saved = localStorage.getItem('carex_patient_user');
@@ -583,18 +630,30 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       const data = await api.getUserAddresses(uid);
       if (Array.isArray(data)) {
-        setSavedAddresses(data);
-        if (data.length > 0) {
-          const def = data.find((a: SavedAddress) => a.isDefault) || data[0];
+        const sorted = [...data].sort((a: SavedAddress, b: SavedAddress) => {
+          const ap = a.isPrimary || a.isDefault ? 1 : 0;
+          const bp = b.isPrimary || b.isDefault ? 1 : 0;
+          return bp - ap;
+        });
+        setSavedAddresses(sorted);
+        try {
+          localStorage.setItem('carex_saved_addresses', JSON.stringify(sorted));
+        } catch {}
+        if (sorted.length > 0) {
+          const def = sorted.find((a: SavedAddress) => a.isPrimary || a.isDefault) || sorted[0];
           setSelectedAddressState(def);
           setDeliveryAddressState(def.address);
-          if (def.latitude != null || def.longitude != null) {
-            setPatientUserState(prev => ({
-              ...prev,
-              latitude: def.latitude ?? prev.latitude ?? null,
-              longitude: def.longitude ?? prev.longitude ?? null,
-            }));
-          }
+          setPatientUserState(prev => ({
+            ...prev,
+            address: def.address || prev.address,
+            landmark: def.landmark ?? prev.landmark,
+            latitude: def.latitude ?? prev.latitude ?? null,
+            longitude: def.longitude ?? prev.longitude ?? null,
+          }));
+          try {
+            localStorage.setItem('carex_selected_address', JSON.stringify(def));
+            localStorage.setItem('carex_flow_address', def.address);
+          } catch {}
         }
       }
     } catch (e) {
@@ -604,6 +663,23 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setIsDbAvailable(false);
         setDbError('Database Connection Error / Service Unavailable');
       }
+    }
+  }, []);
+
+  const fetchFamilyMembers = useCallback(async (uidOverride?: string): Promise<FamilyMemberProfile[]> => {
+    const uid = (uidOverride || patientUserRef.current?.id || '').trim();
+    if (!uid || !isLoggedInRef.current || uid === 'usr-patient-default' || uid === 'usr-default') {
+      return [];
+    }
+    try {
+      const res = await api.getFamilyMembers(uid);
+      const list = Array.isArray(res?.familyMembers) ? res.familyMembers : [];
+      setFamilyMembers(list);
+      return list;
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) return [];
+      console.warn('Failed to fetch family members:', e);
+      return [];
     }
   }, []);
 
@@ -673,11 +749,13 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       fetchUserAddresses(patientUser.id);
       if (activeRoleRef.current === 'patient') {
         fetchUserCart(patientUser.id);
+        fetchFamilyMembers(patientUser.id);
       }
     } else if (!isLoggedIn) {
       setCartItems([]);
+      setFamilyMembers([]);
     }
-  }, [isAuthResolved, isLoggedIn, patientUser?.id, fetchUserAddresses, fetchUserCart]);
+  }, [isAuthResolved, isLoggedIn, patientUser?.id, fetchUserAddresses, fetchUserCart, fetchFamilyMembers]);
 
   const setSelectedAddress = useCallback((addr: SavedAddress | null) => {
     setSelectedAddressState(addr);
@@ -740,8 +818,10 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     try {
       const created = await api.addUserAddress(uid, newAddr);
-      setSavedAddresses(prev => [created, ...prev.filter(a => a.id !== created.id)]);
-      setSelectedAddress(created);
+      await fetchUserAddresses(uid);
+      if (created?.address) {
+        setSelectedAddress(created);
+      }
       showToast('Address Saved', `${created.label || 'Location'} saved to Hostinger MySQL.`, 'success');
       return created;
     } catch (err: any) {
@@ -772,7 +852,46 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       showToast('Save Address Failed', msg, 'error');
       throw new Error(msg);
     }
-  }, [patientUser?.id, setSelectedAddress, showToast]);
+  }, [patientUser?.id, fetchUserAddresses, setSelectedAddress, showToast]);
+
+  const setPrimaryAddress = useCallback(async (addressId: string) => {
+    const uid = (patientUserRef.current?.id || '').trim();
+    if (!uid || !isLoggedInRef.current) {
+      setSavedAddresses(prev => {
+        const next = prev.map(a => ({ ...a, isPrimary: a.id === addressId, isDefault: a.id === addressId }));
+        const target = next.find(a => a.id === addressId) || null;
+        if (target) setSelectedAddress(target);
+        return next;
+      });
+      return;
+    }
+    try {
+      await api.setPrimaryUserAddress(uid, addressId);
+      await fetchUserAddresses(uid);
+      showToast('Primary Address Updated', 'Your default delivery address has been saved.', 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to set primary address.';
+      showToast('Update Address Failed', msg, 'error');
+      throw err;
+    }
+  }, [fetchUserAddresses, setSelectedAddress, showToast]);
+
+  const deleteSavedAddress = useCallback(async (addressId: string) => {
+    const uid = (patientUserRef.current?.id || '').trim();
+    if (!uid || !isLoggedInRef.current) {
+      setSavedAddresses(prev => prev.filter(a => a.id !== addressId));
+      return;
+    }
+    try {
+      await api.deleteUserAddress(uid, addressId);
+      await fetchUserAddresses(uid);
+      showToast('Address Removed', 'Saved address deleted.', 'info');
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to delete address.';
+      showToast('Delete Failed', msg, 'error');
+      throw err;
+    }
+  }, [fetchUserAddresses, showToast]);
 
   const [serviceMode, setServiceModeState] = useState<'instant' | 'scheduled'>(() => {
     return (localStorage.getItem('carex_service_mode') as 'instant' | 'scheduled') || 'instant';
@@ -899,6 +1018,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     localStorage.removeItem('carex_notifications');
     setPatientUserState(EMPTY_PATIENT);
     setPatientVitals([]);
+    setFamilyMembers([]);
     setSavedAddresses([]);
     setSelectedAddressState(null);
     setDeliveryAddressState('');
@@ -1163,13 +1283,14 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 latitude: p.latitude !== undefined ? p.latitude : prev.latitude,
                 longitude: p.longitude !== undefined ? p.longitude : prev.longitude,
                 age: nextAge,
-                gender: p.gender || prev.gender,
+                gender: p.gender !== undefined ? p.gender : prev.gender,
                 dateOfBirth: nextDob,
-                bloodGroup: p.bloodGroup || prev.bloodGroup,
+                bloodGroup: p.bloodGroup !== undefined ? p.bloodGroup : prev.bloodGroup,
                 allergies: p.allergies !== undefined ? p.allergies : prev.allergies,
                 medicalHistory: p.medicalHistory !== undefined ? p.medicalHistory : prev.medicalHistory,
-                insuranceProvider: p.insuranceProvider || prev.insuranceProvider,
-                insurancePolicyNumber: p.insurancePolicyNumber || prev.insurancePolicyNumber,
+                visitMedicalHistory: Array.isArray(p.visitMedicalHistory) ? p.visitMedicalHistory : prev.visitMedicalHistory,
+                insuranceProvider: p.insuranceProvider !== undefined ? p.insuranceProvider : prev.insuranceProvider,
+                insurancePolicyNumber: p.insurancePolicyNumber !== undefined ? p.insurancePolicyNumber : prev.insurancePolicyNumber,
                 emergencyContact: p.emergencyContact || prev.emergencyContact
               };
               patientUserRef.current = merged;
@@ -1185,7 +1306,8 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             Promise.allSettled([
               api.getPatientPrescriptions(medicalId),
               api.getPatientVitals(medicalId),
-            ]).then(([rxRes, vitRes]) => {
+              api.getFamilyMembers(medicalId),
+            ]).then(([rxRes, vitRes, famRes]) => {
               if (rxRes.status === 'fulfilled' && Array.isArray(rxRes.value?.prescriptions)) {
                 setPatientUserState((prev) => {
                   const next = { ...prev, prescriptions: rxRes.value.prescriptions };
@@ -1195,6 +1317,9 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               }
               if (vitRes.status === 'fulfilled' && Array.isArray(vitRes.value?.vitals)) {
                 setPatientVitals(vitRes.value.vitals);
+              }
+              if (famRes.status === 'fulfilled' && Array.isArray(famRes.value?.familyMembers)) {
+                setFamilyMembers(famRes.value.familyMembers);
               }
             });
           }
@@ -1669,7 +1794,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           let mergedPatient: PatientUser = {
             ...EMPTY_PATIENT,
             id: u.uid || u.id || (pat ? pat.userId : ''),
-            name: u.name || u.fullName || pat?.name || 'Patient User',
+            name: u.name || u.fullName || pat?.name || '',
             email: u.email || '',
             phone: u.phone || pat?.phone || '',
             address: u.address || pat?.address || '',
@@ -1680,10 +1805,11 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             bloodGroup: pat?.bloodGroup || '',
             allergies: pat?.allergies || '',
             medicalHistory: pat?.medicalHistory || '',
+            visitMedicalHistory: [],
             emergencyContact: {
               name: pat?.emergencyContactName || '',
               relationship: pat?.emergencyContactRelationship || '',
-              phone: pat?.emergencyContactPhone || u.phone || '',
+              phone: pat?.emergencyContactPhone || '',
             },
             prescriptions: [],
           };
@@ -2070,20 +2196,23 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  // Update Patient Profile (Name, Phone, Email, Address, Emergency Contact, Insurance, Medical History, DOB, Age)
+  // Update Patient Profile (supports partial updates cleanly without blanking sibling sections)
   const updatePatientProfile = async (updatedData: Partial<PatientUser>) => {
-    const effectiveDob = updatedData.dateOfBirth !== undefined ? updatedData.dateOfBirth : patientUser.dateOfBirth;
-    const effectiveAgeFallback = updatedData.age !== undefined && updatedData.age > 0 ? updatedData.age : patientUser.age;
-    const calculatedAge = getDisplayAge(effectiveDob, effectiveAgeFallback, 35);
+    const current = patientUserRef.current;
+    const effectiveDob = updatedData.dateOfBirth !== undefined ? updatedData.dateOfBirth : current.dateOfBirth;
+    const effectiveAgeFallback = updatedData.age !== undefined ? updatedData.age : current.age;
+    const calculatedAge = effectiveDob
+      ? getDisplayAge(effectiveDob, effectiveAgeFallback, 0)
+      : (effectiveAgeFallback || 0);
 
-    const updated = {
-      ...patientUser,
+    const updated: PatientUser = {
+      ...current,
       ...updatedData,
       age: calculatedAge,
       emergencyContact: {
-        ...patientUser.emergencyContact,
-        ...(updatedData.emergencyContact || {})
-      }
+        ...current.emergencyContact,
+        ...(updatedData.emergencyContact || {}),
+      },
     };
 
     patientUserRef.current = updated;
@@ -2093,28 +2222,36 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       localStorage.setItem('carex_patient_user', JSON.stringify(cacheSafe));
     } catch {}
 
+    const payload: Record<string, any> = {
+      uid: updated.id,
+      email: updated.email,
+    };
+    if (updatedData.name !== undefined) payload.name = updatedData.name;
+    if (updatedData.phone !== undefined) payload.phone = updatedData.phone;
+    if (updatedData.avatar !== undefined) payload.avatar = updatedData.avatar;
+    if (updatedData.address !== undefined) {
+      payload.address = updatedData.address;
+      payload.latitude = updated.latitude;
+      payload.longitude = updated.longitude;
+    }
+    if (updatedData.age !== undefined || updatedData.dateOfBirth !== undefined) {
+      payload.age = calculatedAge;
+    }
+    if (updatedData.gender !== undefined) payload.gender = updatedData.gender;
+    if (updatedData.dateOfBirth !== undefined) payload.dateOfBirth = updatedData.dateOfBirth;
+    if (updatedData.bloodGroup !== undefined) payload.bloodGroup = updatedData.bloodGroup;
+    if (updatedData.allergies !== undefined) payload.allergies = updatedData.allergies;
+    if (updatedData.medicalHistory !== undefined) payload.medicalHistory = updatedData.medicalHistory;
+    if (updatedData.emergencyContact !== undefined) {
+      payload.emergencyContactName = updated.emergencyContact?.name ?? '';
+      payload.emergencyContactRelationship = updated.emergencyContact?.relationship ?? '';
+      payload.emergencyContactPhone = updated.emergencyContact?.phone ?? '';
+    }
+    if (updatedData.insuranceProvider !== undefined) payload.insuranceProvider = updatedData.insuranceProvider;
+    if (updatedData.insurancePolicyNumber !== undefined) payload.insurancePolicyNumber = updatedData.insurancePolicyNumber;
+
     try {
-      const res = await api.updatePatientProfile({
-        uid: updated.id,
-        email: updated.email,
-        name: updated.name,
-        phone: updated.phone,
-        avatar: updated.avatar ?? '',
-        address: updated.address,
-        latitude: updated.latitude,
-        longitude: updated.longitude,
-        age: updated.age,
-        gender: updated.gender,
-        dateOfBirth: updated.dateOfBirth,
-        bloodGroup: updated.bloodGroup,
-        allergies: updated.allergies,
-        medicalHistory: updated.medicalHistory,
-        emergencyContactName: updated.emergencyContact?.name,
-        emergencyContactRelationship: updated.emergencyContact?.relationship,
-        emergencyContactPhone: updated.emergencyContact?.phone,
-        insuranceProvider: updated.insuranceProvider,
-        insurancePolicyNumber: updated.insurancePolicyNumber,
-      });
+      const res = await api.updatePatientProfile(payload);
       const resolvedUid = res?.uid || res?.id;
       if (resolvedUid && resolvedUid !== updated.id) {
         const synced = { ...updated, id: resolvedUid };
@@ -2135,6 +2272,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } else {
         showToast('Profile Update Failed', msg, 'error');
       }
+      throw err;
     }
   };
 
@@ -2145,19 +2283,31 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     setIsLoadingMedicalRecords(true);
     try {
-      const [rxRes, vitRes] = await Promise.all([
+      const [rxRes, vitRes, famRes, profRes] = await Promise.allSettled([
         api.getPatientPrescriptions(pid),
         api.getPatientVitals(pid),
+        api.getFamilyMembers(pid),
+        api.getPatientProfile({ uid: pid }),
       ]);
-      if (Array.isArray(rxRes?.prescriptions)) {
+      if (rxRes.status === 'fulfilled' && Array.isArray(rxRes.value?.prescriptions)) {
         setPatientUserState((prev) => {
-          const next = { ...prev, prescriptions: rxRes.prescriptions };
+          const next = { ...prev, prescriptions: rxRes.value.prescriptions };
           patientUserRef.current = next;
           return next;
         });
       }
-      if (Array.isArray(vitRes?.vitals)) {
-        setPatientVitals(vitRes.vitals);
+      if (vitRes.status === 'fulfilled' && Array.isArray(vitRes.value?.vitals)) {
+        setPatientVitals(vitRes.value.vitals);
+      }
+      if (famRes.status === 'fulfilled' && Array.isArray(famRes.value?.familyMembers)) {
+        setFamilyMembers(famRes.value.familyMembers);
+      }
+      if (profRes.status === 'fulfilled' && Array.isArray(profRes.value?.visitMedicalHistory)) {
+        setPatientUserState((prev) => {
+          const next = { ...prev, visitMedicalHistory: profRes.value.visitMedicalHistory };
+          patientUserRef.current = next;
+          return next;
+        });
       }
     } catch (err: any) {
       const msg = err?.message || 'Database Connection Error / Service Unavailable';
@@ -2170,11 +2320,63 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
+  const addFamilyMember = useCallback(async (payload: {
+    name: string;
+    relationship: string;
+    gender?: string;
+    dateOfBirth?: string;
+    age?: number;
+    bloodGroup?: string;
+    allergies?: string;
+    medicalHistory?: string;
+  }): Promise<FamilyMemberProfile> => {
+    const uid = (patientUserRef.current?.id || '').trim();
+    if (!uid || uid === 'usr-patient-default' || uid === 'usr-default') {
+      throw new Error('Please sign in to manage family member profiles.');
+    }
+    const res = await api.createFamilyMember(uid, payload);
+    const created = res.familyMember;
+    setFamilyMembers(prev => [...prev, created]);
+    return created;
+  }, []);
+
+  const editFamilyMember = useCallback(async (
+    memberId: string,
+    payload: Partial<{
+      name: string;
+      relationship: string;
+      gender: string;
+      dateOfBirth: string;
+      age: number;
+      bloodGroup: string;
+      allergies: string;
+      medicalHistory: string;
+    }>
+  ): Promise<FamilyMemberProfile> => {
+    const uid = (patientUserRef.current?.id || '').trim();
+    if (!uid || uid === 'usr-patient-default' || uid === 'usr-default') {
+      throw new Error('Please sign in to update family member profiles.');
+    }
+    const res = await api.updateFamilyMember(uid, memberId, payload);
+    const updated = res.familyMember;
+    setFamilyMembers(prev => prev.map(m => (m.id === memberId ? updated : m)));
+    return updated;
+  }, []);
+
+  const removeFamilyMember = useCallback(async (memberId: string): Promise<void> => {
+    const uid = (patientUserRef.current?.id || '').trim();
+    if (!uid || uid === 'usr-patient-default' || uid === 'usr-default') {
+      throw new Error('Please sign in to remove family member profiles.');
+    }
+    await api.deleteFamilyMember(uid, memberId);
+    setFamilyMembers(prev => prev.filter(m => m.id !== memberId));
+  }, []);
+
   // Add prescription/lab slip to patient profile (persisted directly to Hostinger MySQL)
   const addPatientPrescription = async (
     name: string,
     doctor: string,
-    options?: { dosage?: string; frequency?: string; durationDays?: number; instructions?: string }
+    options?: { dosage?: string; frequency?: string; durationDays?: number; instructions?: string; familyMemberId?: string }
   ) => {
     const pid = (patientUserRef.current?.id || '').trim();
     if (!pid || pid === 'usr-patient-default' || pid === 'usr-default') {
@@ -2190,6 +2392,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         frequency: options?.frequency?.trim() || 'Once daily',
         durationDays: options?.durationDays || 7,
         instructions: options?.instructions?.trim() || '',
+        familyMemberId: options?.familyMemberId || undefined,
       });
       const savedRx = res?.prescription;
       if (savedRx) {
@@ -2216,6 +2419,20 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       throw err;
     }
   };
+
+  const deletePatientPrescription = useCallback(async (rxId: string): Promise<void> => {
+    const pid = (patientUserRef.current?.id || '').trim();
+    if (!pid) return;
+    await api.deletePatientPrescription(pid, rxId);
+    setPatientUserState((prev) => {
+      const next = {
+        ...prev,
+        prescriptions: (prev.prescriptions || []).filter((r) => r.id !== rxId),
+      };
+      patientUserRef.current = next;
+      return next;
+    });
+  }, []);
 
   // Update Provider Profile (Title, Bio, Phone, Email, Rate, City, Badges, DOB, Age)
   const updateProviderProfile = async (providerId: string, updatedData: Partial<HealthcareProvider>) => {
@@ -2342,7 +2559,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const isNotTerminal = !TERMINAL_BOOKING_STATUSES.includes(statusLower);
       if (!isNotTerminal) return false;
 
-      if (patientUser?.id && b.patientId === patientUser.id) return true;
+      if (patientUser?.id && (b.patientId === patientUser.id || b.patientUserId === patientUser.id)) return true;
 
       const bookingPhoneNorm = (b.patientPhone || '').replace(/\D/g, '').slice(-10);
       if (userPhoneNorm && bookingPhoneNorm && userPhoneNorm === bookingPhoneNorm) return true;
@@ -3088,12 +3305,13 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const requestPayload = {
       id: newBookingId,
       patientId: patientUser.id || 'usr-patient-default',
+      familyMemberId: customMeta?.familyMemberId || undefined,
       serviceId: primaryService?.id || 'srv-inj-admin',
       serviceName: primaryService?.title || 'Injection Administration',
       category: (primaryService?.category || 'injections') as any,
       serviceType: 'Home Visit',
-      patientName: customMeta?.patientName || patientUser.name || 'Patient User',
-      patientAge: customMeta?.patientAge || patientUser.age || 0,
+      patientName: customMeta?.patientName || patientUser.name || 'Patient',
+      patientAge: customMeta?.patientAge ?? patientUser.age ?? 0,
       patientGender: customMeta?.patientGender || patientUser.gender || '',
       patientPhone: patientUser.phone || '',
       patientAddress: deliveryAddress || patientUser.address || '',
@@ -3118,6 +3336,11 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       medicalNotes: customMeta?.medicalNotes || cartItems.map(c => `${c.service.title} (x${c.quantity})`).join(', '),
       rxPrescriptionId: customMeta?.rxPrescriptionId || undefined,
       prescriptionId: customMeta?.rxPrescriptionId || undefined,
+      prescriptionIds: Array.isArray(customMeta?.prescriptionIds)
+        ? customMeta.prescriptionIds
+        : customMeta?.rxPrescriptionId
+        ? [customMeta.rxPrescriptionId]
+        : undefined,
       rxFileUrl: customMeta?.rxFileUrl || undefined,
       rxFileName: customMeta?.rxFileName || undefined,
       rxUploaded: Boolean(customMeta?.rxUploaded || customMeta?.rxFileUrl),
@@ -3710,10 +3933,16 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         deleteService,
         resetDatabase,
         patientVitals,
+        familyMembers,
         isLoadingMedicalRecords,
         refreshPatientMedicalRecords,
+        fetchFamilyMembers,
+        addFamilyMember,
+        editFamilyMember,
+        removeFamilyMember,
         updatePatientProfile,
         addPatientPrescription,
+        deletePatientPrescription,
         updateProviderProfile,
         requestProviderPayout,
         uploadProviderCredential,
@@ -3755,6 +3984,12 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         selectedAddress,
         setSelectedAddress,
         addSavedAddress,
+        setPrimaryAddress,
+        deleteSavedAddress,
+        isAddressModalOpen,
+        addressModalStartInAddMode,
+        openAddressModal,
+        closeAddressModal,
         serviceMode,
         setServiceMode,
         patientFlowMode,

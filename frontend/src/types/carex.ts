@@ -139,6 +139,10 @@ export interface BookingItemRecord {
 export interface Booking {
   id: string; // e.g. "CX-2026-4821"
   patientId?: string;
+  patientUserId?: string;
+  familyMemberId?: string | null;
+  patientRelationship?: string;
+  isFamilyBooking?: boolean;
   serviceId: string;
   serviceName: string;
   category: ServiceCategory;
@@ -326,6 +330,10 @@ export interface PatientPrescriptionRecord {
   id: string;
   bookingId?: string | null;
   patientId?: string;
+  familyMemberId?: string | null;
+  patientName?: string;
+  relationship?: string;
+  isSelf?: boolean;
   providerId?: string | null;
   name?: string;
   medicationName?: string;
@@ -338,6 +346,32 @@ export interface PatientPrescriptionRecord {
   date: string;
   fileUrl?: string | null;
   fileName?: string | null;
+}
+
+export interface VisitMedicalNoteRecord {
+  id: string;
+  source: 'visit_note' | 'vitals' | string;
+  bookingId?: string | null;
+  serviceName?: string;
+  providerName?: string;
+  note: string;
+  status?: string;
+  recordedAt?: string | null;
+  readOnly: true;
+}
+
+export interface FamilyMemberProfile {
+  id: string;
+  userId?: string;
+  name: string;
+  relationship: 'father' | 'mother' | 'spouse' | 'child' | 'sibling' | 'other' | string;
+  gender?: string;
+  dateOfBirth?: string | null;
+  age?: number | null;
+  bloodGroup?: string;
+  allergies?: string;
+  medicalHistory?: string;
+  createdAt?: string | null;
 }
 
 export interface PatientUser {
@@ -356,6 +390,7 @@ export interface PatientUser {
   bloodGroup?: string;
   allergies?: string;
   medicalHistory?: string;
+  visitMedicalHistory?: VisitMedicalNoteRecord[];
   emergencyContact: {
     name: string;
     relationship: string;
@@ -386,6 +421,7 @@ export interface SavedAddress {
   latitude?: number | null;
   longitude?: number | null;
   isDefault?: boolean;
+  isPrimary?: boolean;
 }
 
 export interface VisitReview {
@@ -411,4 +447,5 @@ export interface AppFeedback {
   comment?: string | null;
   appVersion?: string | null;
   createdAt?: string | null;
+  updatedAt?: string | null;
 }

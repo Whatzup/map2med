@@ -149,10 +149,16 @@ def create_user_address(uid: str, payload: Dict[str, Any] = Body(...)):
 
 
 @router.put("/api/users/{uid}/addresses/{address_id}/default")
+@router.put("/api/users/{uid}/addresses/{address_id}/primary")
+@router.patch("/api/users/{uid}/addresses/{address_id}/primary")
 def set_default_address(uid: str, address_id: str):
     try:
         ok = auth_service.set_default_user_address(uid, address_id)
-        return {"success": ok}
+        if not ok:
+            raise HTTPException(status_code=404, detail="Address not found")
+        return {"success": True, "isPrimary": True, "isDefault": True}
+    except HTTPException:
+        raise
     except Exception as err:
         return _db_unavailable(err)
 
@@ -162,5 +168,48 @@ def remove_user_address(uid: str, address_id: str):
     try:
         ok = auth_service.delete_user_address(uid, address_id)
         return {"success": ok}
+    except Exception as err:
+        return _db_unavailable(err)
+
+
+@router.get("/api/users/{uid}/family-members")
+def list_user_family_members(uid: str):
+    try:
+        return JSONResponse(status_code=200, headers=NO_STORE_HEADERS, content={"success": True, "familyMembers": auth_service.get_family_members(uid)})
+    except Exception as err:
+        return _db_unavailable(err)
+
+
+@router.post("/api/users/{uid}/family-members")
+def create_user_family_member(uid: str, payload: Dict[str, Any] = Body(...)):
+    try:
+        member = auth_service.create_family_member(uid, payload)
+        return JSONResponse(status_code=201, headers=NO_STORE_HEADERS, content={"success": True, "familyMember": member})
+    except ValueError as err:
+        return JSONResponse(status_code=400, headers=NO_STORE_HEADERS, content={"success": False, "error": str(err)})
+    except Exception as err:
+        return _db_unavailable(err)
+
+
+@router.put("/api/users/{uid}/family-members/{member_id}")
+def update_user_family_member(uid: str, member_id: str, payload: Dict[str, Any] = Body(...)):
+    try:
+        member = auth_service.update_family_member(uid, member_id, payload)
+        if not member:
+            return JSONResponse(status_code=404, headers=NO_STORE_HEADERS, content={"success": False, "error": "Family member profile not found"})
+        return JSONResponse(status_code=200, headers=NO_STORE_HEADERS, content={"success": True, "familyMember": member})
+    except ValueError as err:
+        return JSONResponse(status_code=400, headers=NO_STORE_HEADERS, content={"success": False, "error": str(err)})
+    except Exception as err:
+        return _db_unavailable(err)
+
+
+@router.delete("/api/users/{uid}/family-members/{member_id}")
+def delete_user_family_member(uid: str, member_id: str):
+    try:
+        ok = auth_service.delete_family_member(uid, member_id)
+        if not ok:
+            return JSONResponse(status_code=404, headers=NO_STORE_HEADERS, content={"success": False, "error": "Family member profile not found"})
+        return JSONResponse(status_code=200, headers=NO_STORE_HEADERS, content={"success": True})
     except Exception as err:
         return _db_unavailable(err)

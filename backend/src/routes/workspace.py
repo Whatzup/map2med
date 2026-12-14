@@ -202,12 +202,12 @@ def create_review(payload: Dict[str, Any] = Body(...)):
 
 
 @router.get("/api/patients/{patient_id}/prescriptions")
-def get_prescriptions(patient_id: str):
+def get_prescriptions(patient_id: str, familyMemberId: Optional[str] = Query(default=None)):
     try:
         return JSONResponse(
             status_code=200,
             headers=NO_STORE_HEADERS,
-            content={"success": True, "prescriptions": catalog_service.get_prescriptions(patient_id)},
+            content={"success": True, "prescriptions": catalog_service.get_prescriptions(patient_id, family_member_id=familyMemberId)},
         )
     except Exception as err:
         return _db_unavailable(err)
@@ -216,7 +216,7 @@ def get_prescriptions(patient_id: str):
 @router.post("/api/patients/{patient_id}/prescriptions")
 def create_patient_prescription(patient_id: str, payload: Dict[str, Any] = Body(...)):
     try:
-        merged = {**payload, "patientId": patient_id}
+        merged = {**payload, "patientId": payload.get("familyMemberId") or patient_id}
         return JSONResponse(
             status_code=201,
             headers=NO_STORE_HEADERS,
@@ -242,6 +242,7 @@ def create_prescription(payload: Dict[str, Any] = Body(...)):
 async def upload_prescription_file(
     file: UploadFile = File(...),
     patientId: Optional[str] = Form(default=None),
+    familyMemberId: Optional[str] = Form(default=None),
     bookingId: Optional[str] = Form(default=None),
     medicationName: Optional[str] = Form(default="Verified Prescription Document"),
     doctor: Optional[str] = Form(default="Attending Physician"),
@@ -273,7 +274,8 @@ async def upload_prescription_file(
         file_url = f"/uploads/prescriptions/{saved_filename}"
 
         payload = {
-            "patientId": patientId,
+            "patientId": familyMemberId or patientId,
+            "familyMemberId": familyMemberId,
             "bookingId": bookingId,
             "medicationName": medicationName or "Verified Prescription Document",
             "doctor": doctor or "Attending Physician",
@@ -289,6 +291,18 @@ async def upload_prescription_file(
         )
     except ValueError as err:
         return JSONResponse(status_code=400, headers=NO_STORE_HEADERS, content={"success": False, "error": str(err)})
+    except Exception as err:
+        return _db_unavailable(err)
+
+
+@router.delete("/api/patients/{patient_id}/prescriptions/{rx_id}")
+@router.delete("/api/prescriptions/{rx_id}")
+def delete_patient_prescription(rx_id: str, patient_id: Optional[str] = None):
+    try:
+        res_del = catalog_service.delete_prescription(rx_id)
+        if not res_del.get("deleted"):
+            return JSONResponse(status_code=404, headers=NO_STORE_HEADERS, content={"success": False, "error": "Prescription not found."})
+        return JSONResponse(status_code=200, headers=NO_STORE_HEADERS, content={"success": True, "id": rx_id})
     except Exception as err:
         return _db_unavailable(err)
 
@@ -443,13 +457,32 @@ def clear_user_notifications(user_id: str):
         )
 
 
+@router.get("/api/feedback/app/me")
+@router.get("/api/v1/feedback/app/me")
+def get_my_app_feedback(
+    userId: str = Query(default=""),
+    role: Optional[str] = Query(default=None),
+):
+    try:
+        fb = catalog_service.get_my_app_feedback(userId, user_role=role)
+        return JSONResponse(
+            status_code=200,
+            headers=NO_STORE_HEADERS,
+            content={"success": True, "feedback": fb},
+        )
+    except Exception as err:
+        return _db_unavailable(err)
+
+
 @router.post("/api/feedback/app")
 @router.post("/api/v1/feedback/app")
+@router.put("/api/feedback/app")
+@router.put("/api/v1/feedback/app")
 def post_app_feedback(payload: Dict[str, Any] = Body(...)):
     try:
         fb = catalog_service.submit_app_feedback(payload)
         return JSONResponse(
-            status_code=201,
+            status_code=200 if fb.get("isUpdated") else 201,
             headers=NO_STORE_HEADERS,
             content={"success": True, "feedback": fb},
         )

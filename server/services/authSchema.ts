@@ -162,6 +162,82 @@ export async function ensureAuthSchema(force = false): Promise<void> {
           INDEX \`idx_wa_wamid\` (\`wamid\`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;`
       );
+
+      // Persistent primary address flag synchronized with is_default
+      const isPrimaryMeta = await columnInfo(conn, 'user_addresses', 'is_primary');
+      if (!isPrimaryMeta.exists) {
+        await executeStmt(
+          conn,
+          'ALTER TABLE `user_addresses` ADD COLUMN `is_primary` TINYINT(1) NOT NULL DEFAULT 0 AFTER `is_default`;'
+        );
+        await executeStmt(
+          conn,
+          'UPDATE `user_addresses` SET `is_primary` = 1 WHERE `is_default` = 1;'
+        );
+      }
+      await addIndexIfMissing(
+        conn,
+        'user_addresses',
+        'idx_user_addresses_primary',
+        'INDEX `idx_user_addresses_primary` (`user_id`, `is_primary`)'
+      );
+
+      // Expand patients.relationship_to_user to support explicit Father / Mother family profiles
+      const relMeta = await columnInfo(conn, 'patients', 'relationship_to_user');
+      if (relMeta.exists && !relMeta.columnType.toLowerCase().includes("'father'")) {
+        await executeStmt(
+          conn,
+          "ALTER TABLE `patients` MODIFY COLUMN `relationship_to_user` ENUM('self','father','mother','parent','spouse','child','sibling','other') NOT NULL DEFAULT 'self';"
+        );
+      }
+
+      // Structured file metadata columns on prescriptions
+      await addColumnIfMissing(
+        conn,
+        'prescriptions',
+        'file_url',
+        '`file_url` VARCHAR(500) NULL DEFAULT NULL AFTER `instructions`'
+      );
+      await addColumnIfMissing(
+        conn,
+        'prescriptions',
+        'file_name',
+        '`file_name` VARCHAR(255) NULL DEFAULT NULL AFTER `file_url`'
+      );
+
+      // Single-record app feedback per (user_id, user_role)
+      await addColumnIfMissing(
+        conn,
+        'app_feedback',
+        'updated_at',
+        '`updated_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER `created_at`'
+      );
+      const fbIdxExists = await queryOne(
+        conn,
+        `SELECT 1 AS ok
+         FROM INFORMATION_SCHEMA.STATISTICS
+         WHERE TABLE_SCHEMA = DATABASE()
+           AND TABLE_NAME = 'app_feedback'
+           AND INDEX_NAME = 'uk_app_feedback_user_role'
+         LIMIT 1;`
+      );
+      if (!fbIdxExists) {
+        await executeStmt(
+          conn,
+          `DELETE af1 FROM \`app_feedback\` af1
+           INNER JOIN \`app_feedback\` af2
+             ON af1.user_id = af2.user_id
+            AND af1.user_role = af2.user_role
+            AND (
+              af1.created_at < af2.created_at
+              OR (af1.created_at = af2.created_at AND af1.id < af2.id)
+            );`
+        );
+        await executeStmt(
+          conn,
+          'ALTER TABLE `app_feedback` ADD UNIQUE KEY `uk_app_feedback_user_role` (`user_id`, `user_role`);'
+        );
+      }
     });
     authSchemaReady = true;
   })().catch((err) => {

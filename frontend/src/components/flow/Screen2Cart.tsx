@@ -28,8 +28,9 @@ import {
 import { HeaderBar } from './HeaderBar';
 import { useCareX } from '../../context/CareXContext';
 import { CartItem } from '../../types/flowTypes';
-import { HealthcareProvider, PaymentMethod } from '../../types/carex';
+import { HealthcareProvider, PaymentMethod, FamilyMemberProfile } from '../../types/carex';
 import { api } from '../../api/client';
+import { getDisplayAge } from '../../lib/dateUtils';
 import {
   MediaThumb,
   CARE_IMAGE_ASSETS,
@@ -48,11 +49,13 @@ export interface CartBookingMeta {
   patientAge: number;
   patientGender?: string;
   isForFamily: boolean;
+  familyMemberId?: string;
   familyRelation?: string;
   rxUploaded: boolean;
   rxFileName?: string;
   rxFileUrl?: string;
   rxPrescriptionId?: string;
+  prescriptionIds?: string[];
   rxConfirmed: boolean;
   customBasePrice: number;
   customTotalAmount: number;
@@ -92,7 +95,16 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
   onTabChange,
   deliveryAddress
 }) => {
-  const { selectedAddress, patientUser, fetchEligibleProviders, showToast, activeBooking, hasActiveBooking } = useCareX();
+  const {
+    selectedAddress,
+    patientUser,
+    familyMembers,
+    refreshPatientMedicalRecords,
+    fetchEligibleProviders,
+    showToast,
+    activeBooking,
+    hasActiveBooking,
+  } = useCareX();
 
   const isVisitActive = Boolean(
     hasActiveBooking &&
@@ -100,15 +112,46 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
     !['completed', 'cancelled'].includes((activeBooking.status || '').toLowerCase())
   );
 
+  const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
+
   // 1. Multi-Visit Course Package State per service item
   const [itemPackages, setItemPackages] = useState<Record<string, 'single' | 'pack3'>>({});
 
   // 2. Beneficiary / "Who is this visit for?" State
   const [beneficiary, setBeneficiary] = useState<'myself' | 'family'>('myself');
+  const [selectedFamilyMemberId, setSelectedFamilyMemberId] = useState<string | null>(null);
   const [familyRelation, setFamilyRelation] = useState<'Mother' | 'Father' | 'Parent' | 'Spouse' | 'Child' | 'Other'>('Mother');
   const [familyPatientName, setFamilyPatientName] = useState('');
   const [familyPatientAge, setFamilyPatientAge] = useState('');
   const [familyPatientGender, setFamilyPatientGender] = useState<'Female' | 'Male' | 'Other'>('Female');
+
+  const applyFamilyMemberProfile = useCallback((member: FamilyMemberProfile) => {
+    setSelectedFamilyMemberId(member.id);
+    const relRaw = (member.relationship || '').trim();
+    const matchedRel = (['Mother', 'Father', 'Spouse', 'Child', 'Other'] as const).find(
+      (r) => r.toLowerCase() === relRaw.toLowerCase()
+    );
+    setFamilyRelation(matchedRel || 'Other');
+    setFamilyPatientName(member.name || '');
+    const computedAge = getDisplayAge(member.dateOfBirth, member.age, 0);
+    setFamilyPatientAge(computedAge > 0 ? String(computedAge) : '');
+    const genNorm = (member.gender || '').trim().toLowerCase();
+    setFamilyPatientGender(
+      genNorm === 'male' ? 'Male' : genNorm === 'other' ? 'Other' : 'Female'
+    );
+  }, []);
+
+  const handleSelectFamilyRelation = (rel: 'Mother' | 'Father' | 'Spouse' | 'Child' | 'Other') => {
+    setFamilyRelation(rel);
+    const matchingMember = familyMembers.find(
+      (m) => (m.relationship || '').trim().toLowerCase() === rel.toLowerCase()
+    );
+    if (matchingMember) {
+      applyFamilyMemberProfile(matchingMember);
+    } else {
+      setSelectedFamilyMemberId(null);
+    }
+  };
 
   // 3. Care Specialist Assignment (Auto-assign vs Manual Nurse Selection)
   const [careAssignmentMode, setCareAssignmentMode] = useState<'auto' | 'manual'>('auto');
@@ -151,12 +194,40 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
 
   // 4. Clinical Compliance & Rx Readiness State
   const [isRxConfirmed, setIsRxConfirmed] = useState(true);
+  const [selectedRxIds, setSelectedRxIds] = useState<string[]>([]);
   const [uploadedRxFileName, setUploadedRxFileName] = useState<string | null>(null);
   const [uploadedRxUrl, setUploadedRxUrl] = useState<string | null>(null);
   const [uploadedRxId, setUploadedRxId] = useState<string | null>(null);
   const [isUploadingRx, setIsUploadingRx] = useState(false);
   const [uploadRxError, setUploadRxError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (patientUser?.id) {
+      refreshPatientMedicalRecords().catch(() => {});
+    }
+  }, [patientUser?.id, refreshPatientMedicalRecords]);
+
+  useEffect(() => {
+    setSelectedRxIds([]);
+  }, [beneficiary, selectedFamilyMemberId]);
+
+  const savedPrescriptionsForBeneficiary = React.useMemo(() => {
+    const allRx = patientUser?.prescriptions || [];
+    if (beneficiary === 'myself') {
+      return allRx.filter((rx) => rx.isSelf !== false);
+    }
+    if (selectedFamilyMemberId) {
+      return allRx.filter((rx) => (rx.familyMemberId || rx.patientId) === selectedFamilyMemberId);
+    }
+    return allRx.filter((rx) => rx.isSelf === false);
+  }, [patientUser?.prescriptions, beneficiary, selectedFamilyMemberId]);
+
+  const toggleSavedRx = (rxId: string) => {
+    setSelectedRxIds((prev) =>
+      prev.includes(rxId) ? prev.filter((id) => id !== rxId) : [...prev, rxId]
+    );
+  };
 
   const hasRxRequirement = cartItems.some(item => {
     const cat = (item.service.category || '').toLowerCase();
@@ -222,14 +293,22 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
       if (patientUser?.id) {
         formData.append('patientId', patientUser.id);
       }
+      if (beneficiary === 'family' && selectedFamilyMemberId) {
+        formData.append('familyMemberId', selectedFamilyMemberId);
+      }
       formData.append('medicationName', cartItems[0]?.service.title || 'Verified Prescription');
 
       const res = await api.uploadPrescriptionFile(formData);
       if (res && res.success) {
         setUploadedRxFileName(res.fileName || file.name);
         setUploadedRxUrl(res.fileUrl || res.prescription?.fileUrl || null);
-        setUploadedRxId(res.prescription?.id || null);
+        const newRxId = res.prescription?.id || null;
+        setUploadedRxId(newRxId);
+        if (newRxId) {
+          setSelectedRxIds((prev) => (prev.includes(newRxId) ? prev : [newRxId, ...prev]));
+        }
         setIsRxConfirmed(true);
+        await refreshPatientMedicalRecords().catch(() => {});
         showToast('Prescription Attached', `${file.name} uploaded and saved to medical record.`, 'success');
       } else {
         throw new Error('Upload failed');
@@ -246,6 +325,11 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
   };
 
   const handleProceed = () => {
+    if (beneficiary === 'family' && !familyPatientName.trim()) {
+      showToast('Family Patient Name Required', 'Please enter or select a family member profile for this visit.', 'warning');
+      return;
+    }
+
     if (careAssignmentMode === 'manual') {
       if (isLoadingManualProviders) {
         showToast('Checking Availability', 'Please wait while we verify eligible specialists.', 'info');
@@ -261,15 +345,16 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
       }
     }
 
-    const finalPatientName = beneficiary === 'family' && familyPatientName.trim()
+    const finalPatientName = beneficiary === 'family'
       ? familyPatientName.trim()
-      : (patientUser.name || 'Patient User');
+      : (patientUser.name || 'Patient');
 
-    const finalPatientAge = beneficiary === 'family' && familyPatientAge.trim()
-      ? parseInt(familyPatientAge, 10) || 45
-      : (patientUser.age || 35);
+    const selfAge = getDisplayAge(patientUser.dateOfBirth, patientUser.age, 0);
+    const finalPatientAge = beneficiary === 'family'
+      ? (parseInt(familyPatientAge, 10) || 0)
+      : selfAge;
 
-    const finalPatientGender = beneficiary === 'family' ? familyPatientGender : (patientUser.gender || 'Male');
+    const finalPatientGender = beneficiary === 'family' ? familyPatientGender : (patientUser.gender || '');
 
     const customBookingItems = cartItems.map((c, idx) => {
       const isPack = itemPackages[c.service.id] === 'pack3';
@@ -294,16 +379,29 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
     const resolvedPaymentMethod: PaymentMethod =
       preferredPaymentOption === 'payu' ? 'upi' : preferredPaymentOption;
 
+    const mergedRxIds = Array.from(
+      new Set([
+        ...selectedRxIds,
+        ...(uploadedRxId ? [uploadedRxId] : []),
+      ])
+    );
+
+    const primarySelectedRx = mergedRxIds.length > 0
+      ? (patientUser?.prescriptions || []).find((rx) => rx.id === mergedRxIds[0])
+      : undefined;
+
     const meta: CartBookingMeta = {
       patientName: finalPatientName,
       patientAge: finalPatientAge,
       patientGender: finalPatientGender,
       isForFamily: beneficiary === 'family',
+      familyMemberId: beneficiary === 'family' ? (selectedFamilyMemberId || undefined) : undefined,
       familyRelation: beneficiary === 'family' ? familyRelation : undefined,
-      rxUploaded: Boolean(uploadedRxFileName),
-      rxFileName: uploadedRxFileName || undefined,
-      rxFileUrl: uploadedRxUrl || undefined,
-      rxPrescriptionId: uploadedRxId || undefined,
+      rxUploaded: Boolean(uploadedRxFileName || mergedRxIds.length > 0),
+      rxFileName: uploadedRxFileName || primarySelectedRx?.fileName || undefined,
+      rxFileUrl: uploadedRxUrl || primarySelectedRx?.fileUrl || undefined,
+      rxPrescriptionId: mergedRxIds[0] || uploadedRxId || undefined,
+      prescriptionIds: mergedRxIds.length > 0 ? mergedRxIds : undefined,
       rxConfirmed: isRxConfirmed,
       customBasePrice: subTotal,
       customTotalAmount: totalAmount,
@@ -370,7 +468,7 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
         {cartItems.length > 0 && (
           <button
             type="button"
-            onClick={onClearCart}
+            onClick={() => setIsClearConfirmOpen(true)}
             className="text-xs font-semibold text-slate-500 hover:text-rose-600 min-h-[36px] px-2 transition-colors cursor-pointer"
           >
             Clear All
@@ -530,7 +628,10 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setBeneficiary('myself')}
+                  onClick={() => {
+                    setBeneficiary('myself');
+                    setSelectedFamilyMemberId(null);
+                  }}
                   className={`p-3 rounded-xl border text-left min-h-[56px] transition-all duration-200 ease-out active:scale-[0.98] cursor-pointer ${
                     beneficiary === 'myself'
                       ? 'border-teal-600 bg-teal-50/70 ring-1 ring-teal-600/40'
@@ -548,7 +649,12 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setBeneficiary('family')}
+                  onClick={() => {
+                    setBeneficiary('family');
+                    if (familyMembers.length > 0 && !selectedFamilyMemberId) {
+                      applyFamilyMemberProfile(familyMembers[0]);
+                    }
+                  }}
                   className={`p-3 rounded-xl border text-left min-h-[56px] transition-all duration-200 ease-out active:scale-[0.98] cursor-pointer ${
                     beneficiary === 'family'
                       ? 'border-teal-600 bg-teal-50/70 ring-1 ring-teal-600/40'
@@ -560,19 +666,57 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
                     {beneficiary === 'family' && <Check className="w-3.5 h-3.5 text-teal-700 stroke-[2.5]" />}
                   </div>
                   <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-                    Parent, Spouse, Child
+                    {familyMembers.length > 0 ? `${familyMembers.length} Saved Profiles` : 'Parent, Spouse, Child'}
                   </p>
                 </button>
               </div>
 
               {beneficiary === 'family' && (
                 <div className="pt-2.5 border-t border-slate-100 space-y-2.5">
+                  {familyMembers.length > 0 && (
+                    <div className="space-y-1.5">
+                      <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+                        Saved Family Profiles (Tap to Auto-Fill)
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {familyMembers.map((member) => {
+                          const isChosen = selectedFamilyMemberId === member.id;
+                          const mAge = getDisplayAge(member.dateOfBirth, member.age, 0);
+                          return (
+                            <button
+                              key={member.id}
+                              type="button"
+                              onClick={() => applyFamilyMemberProfile(member)}
+                              className={`px-3 py-1.5 rounded-xl border text-left transition-all cursor-pointer ${
+                                isChosen
+                                  ? 'bg-[#084d3e] text-white border-[#084d3e] shadow-2xs'
+                                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                              }`}
+                            >
+                              <div className="text-[11px] font-bold flex items-center gap-1.5">
+                                <span>{member.name}</span>
+                                <span className={`text-[9.5px] px-1.5 py-0.2 rounded ${isChosen ? 'bg-white/20 text-white' : 'bg-teal-100 text-teal-800'}`}>
+                                  {member.relationship}
+                                </span>
+                              </div>
+                              {(mAge > 0 || member.gender) && (
+                                <p className={`text-[10px] ${isChosen ? 'text-emerald-100' : 'text-slate-500'}`}>
+                                  {[mAge > 0 ? `${mAge} Yrs` : '', member.gender].filter(Boolean).join(' • ')}
+                                </p>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {(['Mother', 'Father', 'Spouse', 'Child', 'Other'] as const).map((rel) => (
                       <button
                         key={rel}
                         type="button"
-                        onClick={() => setFamilyRelation(rel)}
+                        onClick={() => handleSelectFamilyRelation(rel)}
                         className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
                           familyRelation === rel
                             ? 'bg-teal-700 text-white'
@@ -593,19 +737,21 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
                         type="text"
                         value={familyPatientName}
                         onChange={(e) => setFamilyPatientName(e.target.value)}
-                        placeholder={`e.g. ${familyRelation === 'Mother' ? 'Sunita Sharma' : 'Suresh Sharma'}`}
+                        placeholder="Enter patient full name"
                         className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 min-h-[42px] text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-hidden focus:ring-1 focus:ring-teal-600"
                       />
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
                       <div>
-                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">Age *</label>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">Age</label>
                         <input
                           type="number"
+                          min={0}
+                          max={120}
                           value={familyPatientAge}
                           onChange={(e) => setFamilyPatientAge(e.target.value)}
-                          placeholder="68"
+                          placeholder="Age"
                           className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 min-h-[42px] text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-hidden focus:ring-1 focus:ring-teal-600"
                         />
                       </div>
@@ -629,7 +775,7 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
             </div>
 
             {/* Prescription (Rx) Readiness */}
-            {hasRxRequirement && (
+            {(hasRxRequirement || savedPrescriptionsForBeneficiary.length > 0) && (
               <div className="bg-white rounded-2xl p-3.5 border border-slate-200/80 shadow-2xs space-y-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -637,9 +783,56 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
                     <h4 className="text-xs font-bold text-slate-900">Prescription (Rx) Check</h4>
                   </div>
                   <span className="text-[10px] font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded-md">
-                    {uploadedRxFileName ? 'Attached' : 'Optional Upload'}
+                    {uploadedRxFileName || selectedRxIds.length > 0
+                      ? `${Math.max(selectedRxIds.length, uploadedRxFileName ? 1 : 0)} Attached`
+                      : 'Optional Upload'}
                   </span>
                 </div>
+
+                {savedPrescriptionsForBeneficiary.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+                      Saved Prescriptions for{' '}
+                      {beneficiary === 'myself'
+                        ? (patientUser.name || 'Myself')
+                        : (familyPatientName.trim() || familyRelation)}
+                    </span>
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">
+                      {savedPrescriptionsForBeneficiary.map((rx) => {
+                        const isChecked = selectedRxIds.includes(rx.id);
+                        const rxTitle = rx.name || rx.medicationName || rx.fileName || 'Prescription';
+                        return (
+                          <button
+                            key={rx.id}
+                            type="button"
+                            onClick={() => toggleSavedRx(rx.id)}
+                            className={`w-full p-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                              isChecked
+                                ? 'border-teal-600 bg-teal-50/70'
+                                : 'border-slate-200 bg-slate-50/70 hover:bg-slate-100'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-bold text-slate-900 truncate">{rxTitle}</p>
+                              <p className="text-[10px] text-slate-500 truncate">
+                                {rx.doctor || 'Attending Physician'} • {rx.date || 'Uploaded'}
+                              </p>
+                            </div>
+                            <div
+                              className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                                isChecked
+                                  ? 'bg-teal-700 border-teal-700 text-white'
+                                  : 'bg-white border-slate-300'
+                              }`}
+                            >
+                              {isChecked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <input
                   type="file"
@@ -678,6 +871,9 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        if (uploadedRxId) {
+                          setSelectedRxIds((prev) => prev.filter((id) => id !== uploadedRxId));
+                        }
                         setUploadedRxFileName(null);
                         setUploadedRxUrl(null);
                         setUploadedRxId(null);
@@ -704,7 +900,7 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
                       ) : (
                         <>
                           <Upload className="w-4 h-4 text-teal-700" />
-                          <span>Upload Prescription (JPG, PNG, PDF)</span>
+                          <span>Upload New Prescription (JPG, PNG, PDF)</span>
                         </>
                       )}
                     </button>
@@ -1067,6 +1263,54 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
                 <ArrowRight className="w-4 h-4 stroke-[2.5]" />
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* CLEAR ALL CART SAFEGUARD DIALOG */}
+      {isClearConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="clear-cart-confirm-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsClearConfirmOpen(false);
+          }}
+          className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-150"
+        >
+          <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full border border-slate-200 p-6 text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+              <Trash2 className="w-6 h-6 text-rose-600" />
+            </div>
+
+            <div>
+              <h3 id="clear-cart-confirm-title" className="text-base font-extrabold text-slate-900">
+                Clear all items from your cart?
+              </h3>
+              <p className="text-xs text-slate-500 mt-1.5">
+                This will remove all {cartItems.length} selected {cartItems.length === 1 ? 'service' : 'services'} from your cart.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsClearConfirmOpen(false)}
+                className="min-h-[44px] py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsClearConfirmOpen(false);
+                  onClearCart();
+                }}
+                className="min-h-[44px] py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-md cursor-pointer"
+              >
+                Clear All
+              </button>
+            </div>
           </div>
         </div>
       )}

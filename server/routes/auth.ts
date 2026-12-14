@@ -365,20 +365,39 @@ router.post(
   }
 );
 
+async function handleSetPrimaryAddress(req: AuthRequest, res: Response) {
+  const uid = strParam(req.params.uid);
+  const addressId = strParam(req.params.addressId);
+  try {
+    const ok = await authService.setDefaultUserAddress(uid, addressId);
+    if (!ok) {
+      return res.status(404).json({ success: false, error: 'Address not found' });
+    }
+    return res.json({ success: true, isPrimary: true, isDefault: true });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+}
+
 router.put(
   '/api/users/:uid/addresses/:addressId/default',
   requireAuth(),
   requireUserSelfOrAdmin((req) => strParam(req.params.uid)),
-  async (req, res) => {
-    const uid = strParam(req.params.uid);
-    const addressId = strParam(req.params.addressId);
-    try {
-      const ok = await authService.setDefaultUserAddress(uid, addressId);
-      return res.json({ success: ok });
-    } catch (err) {
-      return sendDbUnavailable(res, err);
-    }
-  }
+  handleSetPrimaryAddress
+);
+
+router.put(
+  '/api/users/:uid/addresses/:addressId/primary',
+  requireAuth(),
+  requireUserSelfOrAdmin((req) => strParam(req.params.uid)),
+  handleSetPrimaryAddress
+);
+
+router.patch(
+  '/api/users/:uid/addresses/:addressId/primary',
+  requireAuth(),
+  requireUserSelfOrAdmin((req) => strParam(req.params.uid)),
+  handleSetPrimaryAddress
 );
 
 router.delete(
@@ -395,6 +414,109 @@ router.delete(
       return sendDbUnavailable(res, err);
     }
   }
+);
+
+// Protected Patient Family Member Profiles
+function resolveTargetFamilyUid(req: AuthRequest): string {
+  const paramUid = strParam(req.params.uid);
+  if (paramUid) return paramUid;
+  const queryUid = strQuery(req.query.uid);
+  if (req.user?.role === 'admin' && queryUid) return queryUid;
+  return req.user!.uid;
+}
+
+async function handleListFamilyMembers(req: AuthRequest, res: Response) {
+  const uid = resolveTargetFamilyUid(req);
+  try {
+    const members = await authService.getFamilyMembers(uid);
+    setNoStore(res);
+    return res.json({ success: true, familyMembers: members });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+}
+
+async function handleCreateFamilyMember(req: AuthRequest, res: Response) {
+  const uid = resolveTargetFamilyUid(req);
+  const payload = bodyObj(req);
+  try {
+    const member = await authService.createFamilyMember(uid, payload);
+    setNoStore(res);
+    return res.status(201).json({ success: true, familyMember: member });
+  } catch (err) {
+    if (err instanceof Error && /required|not found|invalid/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    return sendDbUnavailable(res, err);
+  }
+}
+
+async function handleUpdateFamilyMember(req: AuthRequest, res: Response) {
+  const uid = resolveTargetFamilyUid(req);
+  const memberId = strParam(req.params.memberId);
+  const payload = bodyObj(req);
+  try {
+    const member = await authService.updateFamilyMember(uid, memberId, payload);
+    if (!member) {
+      setNoStore(res);
+      return res.status(404).json({ success: false, error: 'Family member profile not found' });
+    }
+    setNoStore(res);
+    return res.json({ success: true, familyMember: member });
+  } catch (err) {
+    if (err instanceof Error && /required|invalid/i.test(err.message)) {
+      setNoStore(res);
+      return res.status(400).json({ success: false, error: err.message });
+    }
+    return sendDbUnavailable(res, err);
+  }
+}
+
+async function handleDeleteFamilyMember(req: AuthRequest, res: Response) {
+  const uid = resolveTargetFamilyUid(req);
+  const memberId = strParam(req.params.memberId);
+  try {
+    const ok = await authService.deleteFamilyMember(uid, memberId);
+    if (!ok) {
+      setNoStore(res);
+      return res.status(404).json({ success: false, error: 'Family member profile not found' });
+    }
+    setNoStore(res);
+    return res.json({ success: true });
+  } catch (err) {
+    return sendDbUnavailable(res, err);
+  }
+}
+
+router.get('/api/patient/family-members', requireAuth(), handleListFamilyMembers);
+router.post('/api/patient/family-members', requireAuth(), handleCreateFamilyMember);
+router.put('/api/patient/family-members/:memberId', requireAuth(), handleUpdateFamilyMember);
+router.delete('/api/patient/family-members/:memberId', requireAuth(), handleDeleteFamilyMember);
+
+router.get(
+  '/api/users/:uid/family-members',
+  requireAuth(),
+  requireUserSelfOrAdmin((req) => strParam(req.params.uid)),
+  handleListFamilyMembers
+);
+router.post(
+  '/api/users/:uid/family-members',
+  requireAuth(),
+  requireUserSelfOrAdmin((req) => strParam(req.params.uid)),
+  handleCreateFamilyMember
+);
+router.put(
+  '/api/users/:uid/family-members/:memberId',
+  requireAuth(),
+  requireUserSelfOrAdmin((req) => strParam(req.params.uid)),
+  handleUpdateFamilyMember
+);
+router.delete(
+  '/api/users/:uid/family-members/:memberId',
+  requireAuth(),
+  requireUserSelfOrAdmin((req) => strParam(req.params.uid)),
+  handleDeleteFamilyMember
 );
 
 export default router;

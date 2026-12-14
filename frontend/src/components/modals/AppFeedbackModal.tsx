@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Star, MessageSquarePlus, X, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Star, MessageSquarePlus, X, Loader2, CheckCircle2, AlertCircle, Edit3 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useCareX } from '../../context/CareXContext';
 
@@ -29,16 +29,51 @@ export const AppFeedbackModal: React.FC<AppFeedbackModalProps> = ({
   const [hoveredStar, setHoveredStar] = useState<number>(0);
   const [category, setCategory] = useState<string>('');
   const [comment, setComment] = useState<string>('');
+  const [isLoadingExisting, setIsLoadingExisting] = useState(false);
+  const [isEditMode, setIsEditMode] = useState(false);
+  const [existingUpdatedAt, setExistingUpdatedAt] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
+    let active = true;
     setRating(0);
     setHoveredStar(0);
     setCategory('');
     setComment('');
+    setIsEditMode(false);
+    setExistingUpdatedAt(null);
     setErrorMsg(null);
+    setIsLoadingExisting(true);
+
+    api
+      .getMyAppFeedback(userRole)
+      .then((res) => {
+        if (!active) return;
+        const fb = res?.feedback;
+        if (fb) {
+          setRating(Number(fb.rating || 0));
+          setCategory(fb.category || '');
+          setComment(fb.comment || '');
+          setIsEditMode(true);
+          setExistingUpdatedAt(fb.updatedAt || fb.createdAt || null);
+        }
+      })
+      .catch(() => {
+        // Non-blocking: allow user to submit fresh feedback if lookup fails
+      })
+      .finally(() => {
+        if (active) setIsLoadingExisting(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [isOpen, userRole]);
+
+  useEffect(() => {
+    if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isSubmitting) onClose();
     };
@@ -49,7 +84,7 @@ export const AppFeedbackModal: React.FC<AppFeedbackModalProps> = ({
   if (!isOpen) return null;
 
   const activeStarDisplay = hoveredStar || rating;
-  const canSubmit = rating >= 1 && rating <= 5 && Boolean(category) && !isSubmitting;
+  const canSubmit = rating >= 1 && rating <= 5 && Boolean(category) && !isSubmitting && !isLoadingExisting;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -62,7 +97,7 @@ export const AppFeedbackModal: React.FC<AppFeedbackModalProps> = ({
     setIsSubmitting(true);
     setErrorMsg(null);
     try {
-      await api.submitAppFeedback({
+      const res = await api.submitAppFeedback({
         userId: userId.trim(),
         userRole,
         rating,
@@ -70,7 +105,14 @@ export const AppFeedbackModal: React.FC<AppFeedbackModalProps> = ({
         comment: comment.trim() || undefined,
         appVersion: '1.0.0',
       });
-      showToast('Feedback Received', 'Thank you for helping improve Map2Medic!', 'success');
+      const updated = Boolean(res?.isUpdated || isEditMode);
+      showToast(
+        updated ? 'Feedback Updated' : 'Feedback Received',
+        updated
+          ? 'Your Map2Medic app feedback has been updated.'
+          : 'Thank you for helping improve Map2Medic!',
+        'success'
+      );
       onClose();
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to submit feedback right now. Please try again.');
@@ -102,11 +144,15 @@ export const AppFeedbackModal: React.FC<AppFeedbackModalProps> = ({
           </button>
           <div className="flex items-center gap-2.5 pr-10">
             <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-              <MessageSquarePlus className="w-5 h-5 text-emerald-200" />
+              {isEditMode ? (
+                <Edit3 className="w-5 h-5 text-emerald-200" />
+              ) : (
+                <MessageSquarePlus className="w-5 h-5 text-emerald-200" />
+              )}
             </div>
             <div>
               <h3 id="app-feedback-modal-title" className="text-sm sm:text-base font-bold font-heading">
-                Send App Feedback
+                {isEditMode ? 'Update App Feedback' : 'Send App Feedback'}
               </h3>
               <p className="text-[11px] text-emerald-100 mt-0.5">
                 Share your experience using Map2Medic ({userRole === 'provider' ? 'Care Specialist' : 'Patient'})
@@ -116,80 +162,100 @@ export const AppFeedbackModal: React.FC<AppFeedbackModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4">
-          {/* Star Rating */}
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider">
-              Overall Experience *
-            </label>
-            <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3">
-              <div className="flex items-center gap-1.5">
-                {[1, 2, 3, 4, 5].map((star) => {
-                  const filled = star <= activeStarDisplay;
-                  return (
-                    <button
-                      key={star}
-                      type="button"
-                      onMouseEnter={() => setHoveredStar(star)}
-                      onMouseLeave={() => setHoveredStar(0)}
-                      onClick={() => setRating(star)}
-                      aria-label={`Rate ${star} star${star > 1 ? 's' : ''}`}
-                      className="p-1 rounded-lg transition-transform active:scale-90 cursor-pointer"
-                    >
-                      <Star
-                        className={`w-7 h-7 transition-colors ${
-                          filled ? 'fill-amber-400 text-amber-500' : 'text-slate-300'
-                        }`}
-                      />
-                    </button>
-                  );
-                })}
+          {isLoadingExisting ? (
+            <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+              <Loader2 className="w-4 h-4 animate-spin text-emerald-700" />
+              <span>Loading your feedback...</span>
+            </div>
+          ) : (
+            <>
+              {isEditMode && (
+                <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-semibold flex items-center justify-between gap-2">
+                  <span>Editing your submitted feedback</span>
+                  {existingUpdatedAt && (
+                    <span className="text-[10px] font-mono-num text-emerald-700">
+                      {new Date(existingUpdatedAt).toLocaleDateString()}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* Star Rating */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+                  Overall Experience *
+                </label>
+                <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3">
+                  <div className="flex items-center gap-1.5">
+                    {[1, 2, 3, 4, 5].map((star) => {
+                      const filled = star <= activeStarDisplay;
+                      return (
+                        <button
+                          key={star}
+                          type="button"
+                          onMouseEnter={() => setHoveredStar(star)}
+                          onMouseLeave={() => setHoveredStar(0)}
+                          onClick={() => setRating(star)}
+                          aria-label={`Rate ${star} star${star > 1 ? 's' : ''}`}
+                          className="p-1 rounded-lg transition-transform active:scale-90 cursor-pointer"
+                        >
+                          <Star
+                            className={`w-7 h-7 transition-colors ${
+                              filled ? 'fill-amber-400 text-amber-500' : 'text-slate-300'
+                            }`}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span className="font-mono-num text-xs font-extrabold text-slate-700">
+                    {rating > 0 ? `${rating} / 5` : 'Tap stars'}
+                  </span>
+                </div>
               </div>
-              <span className="font-mono-num text-xs font-extrabold text-slate-700">
-                {rating > 0 ? `${rating} / 5` : 'Tap stars'}
-              </span>
-            </div>
-          </div>
 
-          {/* Category Chips */}
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider">
-              Feedback Category *
-            </label>
-            <div className="flex flex-wrap gap-2">
-              {FEEDBACK_CATEGORIES.map((cat) => {
-                const selected = category === cat;
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setCategory(cat)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
-                      selected
-                        ? 'bg-[#084d3e] text-white border-[#084d3e] shadow-2xs'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+              {/* Category Chips */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+                  Feedback Category *
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {FEEDBACK_CATEGORIES.map((cat) => {
+                    const selected = category === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setCategory(cat)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                          selected
+                            ? 'bg-[#084d3e] text-white border-[#084d3e] shadow-2xs'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-          {/* Optional Comment */}
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider">
-              Comments or Suggestions (Optional)
-            </label>
-            <textarea
-              rows={3}
-              value={comment}
-              onChange={(e) => setComment(e.target.value)}
-              maxLength={1000}
-              placeholder="Tell us what works well or what we can improve..."
-              className="w-full p-3 bg-slate-50 border border-slate-200 rounded-2xl text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600 resize-none"
-            />
-          </div>
+              {/* Optional Comment */}
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+                  Comments or Suggestions (Optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  maxLength={1000}
+                  placeholder="Tell us what works well or what we can improve..."
+                  className="w-full p-3 bg-slate-50 border border-slate-200 rounded-2xl text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-teal-600/20 focus:border-teal-600 resize-none"
+                />
+              </div>
+            </>
+          )}
 
           {errorMsg && (
             <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-start gap-2">
@@ -215,12 +281,12 @@ export const AppFeedbackModal: React.FC<AppFeedbackModalProps> = ({
               {isSubmitting ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Submitting...</span>
+                  <span>{isEditMode ? 'Updating...' : 'Submitting...'}</span>
                 </>
               ) : (
                 <>
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Submit Feedback</span>
+                  <span>{isEditMode ? 'Update Feedback' : 'Submit Feedback'}</span>
                 </>
               )}
             </button>

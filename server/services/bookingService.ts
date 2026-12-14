@@ -413,13 +413,35 @@ export async function createBooking(
   await withConnection(async (conn) => {
     let validPatientId: string | null = null;
     const reqPatientId = payload.patientId || payload.patient_id;
+    const reqFamilyMemberId = payload.familyMemberId || payload.family_member_id;
     const reqPhone = payload.patientPhone || payload.patient_phone || '';
 
-    if (reqPatientId) {
+    if (reqFamilyMemberId) {
+      const famRow = reqPatientId
+        ? await queryOne(
+            conn,
+            'SELECT id FROM patients WHERE id = ? AND user_id = ? LIMIT 1;',
+            [reqFamilyMemberId, reqPatientId]
+          )
+        : await queryOne(conn, 'SELECT id FROM patients WHERE id = ? LIMIT 1;', [
+            reqFamilyMemberId,
+          ]);
+      if (famRow?.id) {
+        validPatientId = String(famRow.id);
+      }
+    }
+
+    if (!validPatientId && reqPatientId) {
       const pRow = await queryOne(
         conn,
-        'SELECT id FROM patients WHERE id = ? OR user_id = ? LIMIT 1;',
-        [reqPatientId, reqPatientId]
+        `SELECT id FROM patients
+         WHERE id = ? OR user_id = ?
+         ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END ASC,
+                  is_primary_profile DESC,
+                  CASE WHEN relationship_to_user = 'self' THEN 0 ELSE 1 END ASC,
+                  created_at ASC
+         LIMIT 1;`,
+        [reqPatientId, reqPatientId, reqPatientId]
       );
       if (pRow) {
         validPatientId = String(pRow.id);
@@ -432,13 +454,12 @@ export async function createBooking(
           await executeStmt(
             conn,
             `INSERT INTO patients (id, user_id, relationship_to_user, patient_full_name, emergency_contact_phone, is_primary_profile)
-             VALUES (?, ?, 'self', ?, ?, 1)
+             VALUES (?, ?, 'self', ?, NULL, 1)
              ON DUPLICATE KEY UPDATE user_id = VALUES(user_id);`,
             [
               newPatId,
               uRow.uid,
-              payload.patientName || payload.patient_name || uRow.name || 'Patient User',
-              reqPhone || uRow.phone || '',
+              payload.patientName || payload.patient_name || uRow.name || 'Patient',
             ]
           );
           validPatientId = newPatId;
@@ -456,6 +477,7 @@ export async function createBooking(
            LEFT JOIN users u ON p.user_id = u.uid
            WHERE RIGHT(REPLACE(REPLACE(REPLACE(COALESCE(u.phone, ''), '+', ''), ' ', ''), '-', ''), 10) = ?
               OR RIGHT(REPLACE(REPLACE(REPLACE(COALESCE(p.emergency_contact_phone, ''), '+', ''), ' ', ''), '-', ''), 10) = ?
+           ORDER BY p.is_primary_profile DESC, p.created_at ASC
            LIMIT 1;`,
           [normPhone, normPhone]
         );
@@ -518,7 +540,7 @@ export async function createBooking(
     if (!validAddressId && resolvedUserId) {
       const defAddr = await queryOne(
         conn,
-        'SELECT id, latitude, longitude FROM user_addresses WHERE user_id = ? ORDER BY is_default DESC, created_at DESC LIMIT 1;',
+        'SELECT id, latitude, longitude FROM user_addresses WHERE user_id = ? ORDER BY is_primary DESC, is_default DESC, created_at DESC LIMIT 1;',
         [resolvedUserId]
       );
       if (defAddr) {
@@ -538,8 +560,8 @@ export async function createBooking(
         const newAddrId = `addr-${base36Now()}`;
         await executeStmt(
           conn,
-          `INSERT INTO user_addresses (id, user_id, label, full_address, landmark, latitude, longitude, is_default, created_at)
-           VALUES (?, ?, 'HOME', ?, ?, ?, ?, 1, NOW());`,
+          `INSERT INTO user_addresses (id, user_id, label, full_address, landmark, latitude, longitude, is_default, is_primary, created_at)
+           VALUES (?, ?, 'HOME', ?, ?, ?, ?, 1, 1, NOW());`,
           [newAddrId, resolvedUserId, deliveryAddrText, payload.landmark || '', reqLat, reqLng]
         );
         validAddressId = newAddrId;
@@ -567,7 +589,7 @@ export async function createBooking(
         bookingId,
         validPatientId,
         validAddressId,
-        payload.patientName || payload.patient_name || 'Patient User',
+        payload.patientName || payload.patient_name || 'Patient',
         reqPhone,
         deliveryAddrText,
         payload.timeSlot || payload.time_slot || 'Immediate (15-30 Mins)',
@@ -583,12 +605,21 @@ export async function createBooking(
       ]
     );
 
-    const rxId = payload.rxPrescriptionId || payload.prescriptionId;
-    if (rxId) {
-      await executeStmt(conn, 'UPDATE prescriptions SET booking_id = ? WHERE id = ?;', [
-        bookingId,
-        rxId,
-      ]);
+    const rxIds: string[] = [];
+    const singleRx = payload.rxPrescriptionId || payload.prescriptionId;
+    if (singleRx) rxIds.push(String(singleRx));
+    if (Array.isArray(payload.prescriptionIds)) {
+      for (const x of payload.prescriptionIds) {
+        if (x && !rxIds.includes(String(x))) rxIds.push(String(x));
+      }
+    }
+    if (rxIds.length) {
+      const rxPh = rxIds.map(() => '?').join(', ');
+      await executeStmt(
+        conn,
+        `UPDATE prescriptions SET booking_id = ? WHERE id IN (${rxPh});`,
+        [bookingId, ...rxIds]
+      );
     }
   });
 
@@ -658,20 +689,27 @@ export async function checkExistingActiveBooking(
         conn,
         `SELECT * FROM bookings
          WHERE LOWER(status) NOT IN ('completed', 'cancelled')
-           AND (patient_id = ? OR patient_phone = ?)
+           AND (
+             patient_id = ?
+             OR patient_id IN (SELECT id FROM patients WHERE user_id = ?)
+             OR patient_phone = ?
+           )
          ORDER BY created_at DESC
          LIMIT 1;`,
-        [patientId, patientPhone]
+        [patientId, patientId, patientPhone]
       );
     } else if (patientId) {
       row = await queryOne(
         conn,
         `SELECT * FROM bookings
          WHERE LOWER(status) NOT IN ('completed', 'cancelled')
-           AND patient_id = ?
+           AND (
+             patient_id = ?
+             OR patient_id IN (SELECT id FROM patients WHERE user_id = ?)
+           )
          ORDER BY created_at DESC
          LIMIT 1;`,
-        [patientId]
+        [patientId, patientId]
       );
     } else {
       row = await queryOne(

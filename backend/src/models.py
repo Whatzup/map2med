@@ -377,6 +377,7 @@ class UserAddress(Base):
     longitude = Column(Numeric(10, 7), nullable=True)
     lift_availability = Column(String(100), nullable=True)
     is_default = Column(Boolean, nullable=False, server_default=text("0"))
+    is_primary = Column(Boolean, nullable=False, server_default=text("0"))
     created_at = Column(DateTime, nullable=True, server_default=func.now())
 
     user = relationship("User", back_populates="saved_addresses")
@@ -388,7 +389,7 @@ class Patient(Base):
     id = Column(String(255), primary_key=True)
     user_id = Column(String(255), ForeignKey("users.uid", ondelete="CASCADE"), nullable=False)
     relationship_to_user = Column(
-        Enum("self", "parent", "spouse", "child", "sibling", "other"),
+        Enum("self", "father", "mother", "parent", "spouse", "child", "sibling", "other"),
         nullable=False,
         server_default=text("'self'"),
     )
@@ -783,6 +784,8 @@ class Prescription(Base):
     dosage = Column(String(100), nullable=False)
     frequency = Column(String(100), nullable=False)
     instructions = Column(Text, nullable=True)
+    file_url = Column(String(500), nullable=True)
+    file_name = Column(String(255), nullable=True)
     duration_days = Column(Integer, nullable=True, server_default=text("7"))
     issued_at = Column(DateTime, nullable=True, server_default=func.now())
 
@@ -814,6 +817,7 @@ class Review(Base):
 
 class AppFeedback(Base):
     __tablename__ = "app_feedback"
+    __table_args__ = (UniqueConstraint("user_id", "user_role", name="uk_app_feedback_user_role"),)
 
     id = Column(String(255), primary_key=True)
     user_id = Column(String(255), ForeignKey("users.uid", ondelete="CASCADE"), nullable=False)
@@ -823,6 +827,7 @@ class AppFeedback(Base):
     comment = Column(Text, nullable=True)
     app_version = Column(String(32), nullable=True)
     created_at = Column(TIMESTAMP, nullable=False, server_default=func.now())
+    updated_at = Column(TIMESTAMP, nullable=True, server_default=func.now(), onupdate=func.now())
 
 
 class VisitReview(Base):

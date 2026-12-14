@@ -3,6 +3,7 @@ import type {
   AppNotification,
   Booking,
   CareDurationPlan,
+  FamilyMemberProfile,
   HealthcareProvider,
   PatientPrescriptionRecord,
   PatientUser,
@@ -288,11 +289,13 @@ export const api = {
     }),
 
   // Patient Prescriptions & Vitals History (MySQL)
-  getPatientPrescriptions: (patientId: string) =>
-    requestJson<{ success: boolean; prescriptions: PatientPrescriptionRecord[] }>(
-      `/patients/${encodeURIComponent(patientId)}/prescriptions`,
+  getPatientPrescriptions: (patientId: string, familyMemberId?: string) => {
+    const qs = familyMemberId ? `?familyMemberId=${encodeURIComponent(familyMemberId)}` : '';
+    return requestJson<{ success: boolean; prescriptions: PatientPrescriptionRecord[] }>(
+      `/patients/${encodeURIComponent(patientId)}/prescriptions${qs}`,
       { noCache: true }
-    ),
+    );
+  },
 
   createPatientPrescription: (
     patientId: string,
@@ -304,6 +307,7 @@ export const api = {
       durationDays?: number;
       instructions?: string;
       bookingId?: string;
+      familyMemberId?: string;
     }
   ) =>
     requestJson<{ success: boolean; prescription: PatientPrescriptionRecord }>(
@@ -314,10 +318,72 @@ export const api = {
       }
     ),
 
+  deletePatientPrescription: (patientId: string, rxId: string) =>
+    requestJson<{ success: boolean }>(
+      `/patients/${encodeURIComponent(patientId)}/prescriptions/${encodeURIComponent(rxId)}`,
+      { method: 'DELETE' }
+    ),
+
   getPatientVitals: (patientId: string) =>
     requestJson<{ success: boolean; vitals: PatientVitalRecord[] }>(
       `/patients/${encodeURIComponent(patientId)}/vitals`,
       { noCache: true }
+    ),
+
+  // Family Member Profiles (MySQL)
+  getFamilyMembers: (uid: string) =>
+    requestJson<{ success: boolean; familyMembers: FamilyMemberProfile[] }>(
+      `/users/${encodeURIComponent(uid)}/family-members`,
+      { noCache: true }
+    ),
+
+  createFamilyMember: (
+    uid: string,
+    payload: {
+      name: string;
+      relationship: string;
+      gender?: string;
+      dateOfBirth?: string;
+      age?: number;
+      bloodGroup?: string;
+      allergies?: string;
+      medicalHistory?: string;
+    }
+  ) =>
+    requestJson<{ success: boolean; familyMember: FamilyMemberProfile }>(
+      `/users/${encodeURIComponent(uid)}/family-members`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  updateFamilyMember: (
+    uid: string,
+    memberId: string,
+    payload: Partial<{
+      name: string;
+      relationship: string;
+      gender: string;
+      dateOfBirth: string;
+      age: number;
+      bloodGroup: string;
+      allergies: string;
+      medicalHistory: string;
+    }>
+  ) =>
+    requestJson<{ success: boolean; familyMember: FamilyMemberProfile }>(
+      `/users/${encodeURIComponent(uid)}/family-members/${encodeURIComponent(memberId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deleteFamilyMember: (uid: string, memberId: string) =>
+    requestJson<{ success: boolean }>(
+      `/users/${encodeURIComponent(uid)}/family-members/${encodeURIComponent(memberId)}`,
+      { method: 'DELETE' }
     ),
 
   // User Addresses
@@ -331,8 +397,14 @@ export const api = {
     }),
 
   setDefaultUserAddress: (uid: string, addressId: string) =>
-    requestJson<{ success: boolean }>(
-      `/users/${encodeURIComponent(uid)}/addresses/${encodeURIComponent(addressId)}/default`,
+    requestJson<{ success: boolean; isPrimary?: boolean; isDefault?: boolean }>(
+      `/users/${encodeURIComponent(uid)}/addresses/${encodeURIComponent(addressId)}/primary`,
+      { method: 'PUT' }
+    ),
+
+  setPrimaryUserAddress: (uid: string, addressId: string) =>
+    requestJson<{ success: boolean; isPrimary?: boolean; isDefault?: boolean }>(
+      `/users/${encodeURIComponent(uid)}/addresses/${encodeURIComponent(addressId)}/primary`,
       { method: 'PUT' }
     ),
 
@@ -690,16 +762,24 @@ export const api = {
       }
     ),
 
-  // App Feedback (Patient & Provider + Admin)
+  // App Feedback (Patient & Provider + Admin, Single-Record Upsert)
+  getMyAppFeedback: (role?: 'patient' | 'provider') => {
+    const qs = role ? `?role=${encodeURIComponent(role)}` : '';
+    return requestJson<{ success: boolean; feedback: AppFeedback | null }>(
+      `/feedback/app/me${qs}`,
+      { noCache: true }
+    );
+  },
+
   submitAppFeedback: (payload: {
-    userId: string;
+    userId?: string;
     userRole: 'patient' | 'provider';
     rating: number;
     category: string;
     comment?: string;
     appVersion?: string;
   }) =>
-    requestJson<{ success: boolean; feedback: AppFeedback }>('/feedback/app', {
+    requestJson<{ success: boolean; feedback: AppFeedback; isUpdated?: boolean }>('/feedback/app', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
