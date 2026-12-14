@@ -293,6 +293,20 @@ async def update_item_status(booking_id: str, item_id: str, payload: Dict[str, A
         return _db_unavailable(err)
 
 
+@router.post("/api/bookings/{booking_id}/verify-checkout-otp")
+async def verify_checkout_otp(booking_id: str, payload: Dict[str, Any] = Body(default={})):
+    otp = payload.get("otp")
+    if not otp:
+        return JSONResponse(status_code=400, headers=NO_STORE_HEADERS, content={"success": False, "error": "4-digit Check-Out OTP is required"})
+    try:
+        result = await booking_service.verify_checkout_otp_and_complete(booking_id, str(otp), notes=payload.get("notes"))
+    except Exception as err:
+        return _db_unavailable(err)
+    if not result.get("success"):
+        return JSONResponse(status_code=result.get("httpStatus", 403), headers=NO_STORE_HEADERS, content=result)
+    return JSONResponse(status_code=200, headers=NO_STORE_HEADERS, content=result)
+
+
 @router.post("/api/bookings/{booking_id}/complete-provider")
 async def complete_by_provider(booking_id: str, payload: Dict[str, Any] = Body(default={})):
     try:

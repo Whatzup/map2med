@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Stethoscope, Clock, Phone, MessageCircle, Star, ChevronRight, Check, Headphones, Award, RefreshCw } from 'lucide-react';
+import { Stethoscope, Clock, Phone, MessageCircle, Star, ChevronRight, Check, Headphones, Award, RefreshCw, KeyRound, Activity } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { useCareX } from '../../context/CareXContext';
 import { HeaderBar } from './HeaderBar';
@@ -76,6 +76,16 @@ export const Screen5ServiceStarted: React.FC<Screen5ServiceStartedProps> = ({
   const [careNotes, setCareNotes] = useState(activeBooking?.vitalsRecorded?.nurseNotes || 'Sterile clinical procedure administered successfully. Patient vitals stable and normal.');
 
   useEffect(() => {
+    const v = activeBooking?.vitalsRecorded;
+    if (!v) return;
+    if (v.bloodPressure) setBp(v.bloodPressure);
+    if (v.pulseRate) setPulse(v.pulseRate);
+    if (v.spO2) setSpo2(v.spO2);
+    if (v.temperature) setTemp(v.temperature);
+    if (v.nurseNotes) setCareNotes(v.nurseNotes);
+  }, [activeBooking?.vitalsRecorded]);
+
+  useEffect(() => {
     if (!activeBooking?.serviceStartedAt || isCompleted) {
       return;
     }
@@ -89,6 +99,7 @@ export const Screen5ServiceStarted: React.FC<Screen5ServiceStartedProps> = ({
   const serviceStartMs = parseTimestampMs(activeBooking?.serviceStartedAt);
   const completionEndMs = isCompleted
     ? Math.max(
+        parseTimestampMs(activeBooking?.serviceEndedAt) ?? 0,
         parseTimestampMs(activeBooking?.completedByProviderAt) ?? 0,
         parseTimestampMs(activeBooking?.completedByPatientAt) ?? 0
       ) || nowMs
@@ -557,6 +568,78 @@ export const Screen5ServiceStarted: React.FC<Screen5ServiceStartedProps> = ({
             </div>
           ) : (
             <div className="space-y-2.5">
+              {activeBooking?.completeServiceOtp && (
+                <div
+                  data-testid="checkout-visit-otp-card"
+                  className="rounded-2xl bg-gradient-to-r from-[#073b34] to-[#0b5649] text-white p-4 border border-emerald-400/30 shadow-md flex items-center justify-between gap-3"
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-white/15 border border-white/25 text-emerald-200 flex items-center justify-center shrink-0">
+                      <KeyRound className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-200 block">
+                        Check-Out OTP
+                      </span>
+                      <p className="text-xs text-white/95 font-medium mt-0.5 leading-snug">
+                        Share this Check-Out OTP with {specialistName} once treatment finishes to close the visit.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="bg-white text-[#073b34] border-2 border-emerald-300 rounded-2xl px-3.5 py-2 text-center shrink-0 shadow-sm">
+                    <span className="font-mono-num text-xl sm:text-2xl font-black tracking-[0.22em]">
+                      {activeBooking.completeServiceOtp}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {activeBooking?.vitalsRecorded && (
+                <div className="bg-white rounded-2xl p-3.5 border border-teal-200/80 shadow-2xs space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-teal-950 flex items-center gap-1.5">
+                      <Activity className="w-3.5 h-3.5 text-teal-700" />
+                      <span>Live Vitals &amp; Clinical Log</span>
+                    </span>
+                    <span className="text-[10px] font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-full border border-teal-200">
+                      Live Sync
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                    <div className="bg-slate-50 rounded-xl p-2 border border-slate-100">
+                      <span className="text-[10px] text-slate-500 block">BP</span>
+                      <span className="font-mono-num text-xs font-bold text-slate-900">
+                        {activeBooking.vitalsRecorded.bloodPressure || '—'}
+                      </span>
+                    </div>
+                    <div className="bg-slate-50 rounded-xl p-2 border border-slate-100">
+                      <span className="text-[10px] text-slate-500 block">Pulse</span>
+                      <span className="font-mono-num text-xs font-bold text-slate-900">
+                        {activeBooking.vitalsRecorded.pulseRate || '—'}
+                      </span>
+                    </div>
+                    <div className="bg-slate-50 rounded-xl p-2 border border-slate-100">
+                      <span className="text-[10px] text-slate-500 block">SpO2</span>
+                      <span className="font-mono-num text-xs font-bold text-slate-900">
+                        {activeBooking.vitalsRecorded.spO2 || '—'}
+                      </span>
+                    </div>
+                    <div className="bg-slate-50 rounded-xl p-2 border border-slate-100">
+                      <span className="text-[10px] text-slate-500 block">Temp</span>
+                      <span className="font-mono-num text-xs font-bold text-slate-900">
+                        {activeBooking.vitalsRecorded.temperature || '—'}
+                      </span>
+                    </div>
+                  </div>
+                  {activeBooking.vitalsRecorded.nurseNotes && (
+                    <p className="text-[11px] text-slate-700 bg-slate-50 rounded-xl p-2 border border-slate-100">
+                      <strong className="text-slate-900">Notes: </strong>
+                      {activeBooking.vitalsRecorded.nurseNotes}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {isWaitingForPatient && (
                 <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-3 text-emerald-950 text-xs space-y-1">
                   <p className="font-bold flex items-center gap-1.5 text-emerald-800">

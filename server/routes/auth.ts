@@ -12,7 +12,7 @@ import {
 import type { AuthRequest } from '../middleware/rbac.ts';
 import * as authService from '../services/authService.ts';
 import { recordWhatsAppWebhookStatuses } from '../services/whatsappService.ts';
-import { attachAuthCookie, clearAuthCookie } from '../utils/authHelpers.ts';
+import { attachAuthCookie, clearAuthCookie, signUserToken } from '../utils/authHelpers.ts';
 import { sendDbUnavailable } from '../utils/httpErrors.ts';
 
 const router = express.Router();
@@ -72,11 +72,21 @@ router.get('/api/auth/me', requireAuth(), async (req: AuthRequest, res: Response
   try {
     const user = await authService.getCurrentAuthenticatedUser(req.user!.uid);
     if (!user) {
+      clearAuthCookie(req, res);
       setNoStore(res);
       return res.status(401).json({ success: false, error: 'Session user no longer exists.' });
     }
+    const freshToken = signUserToken({
+      uid: String(user.uid || req.user!.uid),
+      role: String(user.role || req.user!.role),
+      email: user.email || null,
+      name: user.name || null,
+      providerId: user.provider?.id || req.user!.providerId || null,
+      adminRole: req.user!.adminRole || null,
+    });
+    attachAuthCookie(req, res, freshToken);
     setNoStore(res);
-    return res.json({ success: true, user });
+    return res.json({ success: true, user, token: freshToken });
   } catch (err) {
     return sendDbUnavailable(res, err);
   }

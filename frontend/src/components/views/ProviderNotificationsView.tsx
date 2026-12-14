@@ -9,6 +9,7 @@ import {
   CheckCheck,
   ChevronRight,
   RefreshCw,
+  Stethoscope,
   Timer,
   Trash2,
   Truck,
@@ -24,8 +25,13 @@ export const ProviderNotificationsView: React.FC = () => {
     clearAllNotifications,
     providers,
     activeProviderId,
+    isLoggedIn,
+    isAuthResolved,
+    authenticatedRole,
+    isLoadingDb,
     dbError,
     refreshData,
+    openAuthModal,
     setActiveTab,
     fetchIncomingRequestsForProvider,
     respondToBookingRequest,
@@ -33,13 +39,23 @@ export const ProviderNotificationsView: React.FC = () => {
     isRealtimeConnected,
   } = useCareX();
 
-  const currentProvider = providers.find((p) => p.id === activeProviderId) || providers[0] || null;
+  const isProviderSession = Boolean(
+    isLoggedIn && (authenticatedRole === 'provider' || authenticatedRole === 'admin')
+  );
+  const currentProvider = isProviderSession
+    ? providers.find((p) => p.id === activeProviderId) || null
+    : null;
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isInitialLoading, setIsInitialLoading] = useState(() => notifications.length === 0);
   const [incomingRequests, setIncomingRequests] = useState<any[]>([]);
   const [isResponding, setIsResponding] = useState(false);
 
   useEffect(() => {
+    if (!isAuthResolved) return;
+    if (!isProviderSession) {
+      setIsInitialLoading(false);
+      return;
+    }
     let active = true;
     fetchNotifications().finally(() => {
       if (active) setIsInitialLoading(false);
@@ -47,20 +63,20 @@ export const ProviderNotificationsView: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [fetchNotifications]);
+  }, [isAuthResolved, isProviderSession, fetchNotifications]);
 
   const wasWsConnectedRef = useRef(isRealtimeConnected);
 
   const loadIncomingOffers = useCallback(async () => {
-    if (!currentProvider?.id) return;
+    if (!isAuthResolved || !currentProvider?.id) return;
     try {
       const reqs = await fetchIncomingRequestsForProvider(currentProvider.id);
       setIncomingRequests(Array.isArray(reqs) ? reqs : []);
     } catch {}
-  }, [currentProvider?.id, fetchIncomingRequestsForProvider]);
+  }, [isAuthResolved, currentProvider?.id, fetchIncomingRequestsForProvider]);
 
   useEffect(() => {
-    if (!currentProvider?.id) return;
+    if (!isAuthResolved || !currentProvider?.id) return;
     loadIncomingOffers();
     const tickTimer = setInterval(() => {
       setIncomingRequests((prev) =>
@@ -72,16 +88,16 @@ export const ProviderNotificationsView: React.FC = () => {
     return () => {
       clearInterval(tickTimer);
     };
-  }, [currentProvider?.id, loadIncomingOffers]);
+  }, [isAuthResolved, currentProvider?.id, loadIncomingOffers]);
 
   useEffect(() => {
     const reconnected = !wasWsConnectedRef.current && isRealtimeConnected;
     wasWsConnectedRef.current = isRealtimeConnected;
-    if (reconnected && currentProvider?.id) {
+    if (reconnected && isAuthResolved && currentProvider?.id) {
       loadIncomingOffers();
       fetchNotifications(true);
     }
-  }, [isRealtimeConnected, currentProvider?.id, loadIncomingOffers, fetchNotifications]);
+  }, [isRealtimeConnected, isAuthResolved, currentProvider?.id, loadIncomingOffers, fetchNotifications]);
 
   useEffect(() => {
     if (!currentProvider?.id) return;
@@ -221,6 +237,60 @@ export const ProviderNotificationsView: React.FC = () => {
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Retry Connection</span>
           </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAuthResolved || (isProviderSession && isLoadingDb && !currentProvider)) {
+    return (
+      <div className="min-h-screen bg-[#f6f8f7] text-slate-800 py-14 px-4 flex flex-col items-center justify-center text-center">
+        <div className="p-6 rounded-2xl bg-white border border-slate-200/80 text-slate-900 max-w-md shadow-2xs space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto">
+            <Bell className="w-6 h-6" />
+          </div>
+          <h2 className="text-base font-extrabold font-heading text-slate-900">
+            Loading Dispatch Notifications...
+          </h2>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            Synchronizing your clinician session and dispatch alerts.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isProviderSession || !currentProvider) {
+    return (
+      <div className="min-h-screen bg-[#f6f8f7] text-slate-800 py-16 px-4 flex flex-col items-center justify-center text-center">
+        <div className="p-6 rounded-2xl bg-white border border-slate-200/80 text-slate-900 max-w-md shadow-2xs space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto">
+            <Stethoscope className="w-6 h-6" />
+          </div>
+          <h2 className="text-base font-extrabold font-heading text-slate-900">
+            Provider Sign In Required
+          </h2>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            {isLoggedIn && authenticatedRole === 'patient'
+              ? 'You are currently signed in as a Patient. Please sign in with a Care Provider account to view clinician dispatch alerts.'
+              : 'Your clinician session is signed out or expired. Please log in to view live dispatch alerts.'}
+          </p>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => openAuthModal('provider', 'login')}
+              className="w-full min-h-[44px] py-2.5 px-4 bg-[#084d3e] hover:bg-[#063f33] text-white font-bold rounded-xl text-xs shadow-2xs transition-all cursor-pointer active:scale-[0.98]"
+            >
+              Sign In as Care Provider
+            </button>
+            <button
+              type="button"
+              onClick={() => openAuthModal('provider', 'signup')}
+              className="w-full min-h-[44px] py-2.5 px-4 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-bold rounded-xl text-xs shadow-2xs transition-all cursor-pointer active:scale-[0.98]"
+            >
+              Register as Care Provider
+            </button>
+          </div>
         </div>
       </div>
     );

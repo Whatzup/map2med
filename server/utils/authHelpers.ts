@@ -76,6 +76,44 @@ export function normalizeEmailOptional(raw?: string | null): string | null {
   return trimmed.toLowerCase();
 }
 
+const DEFAULT_JWT_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
+const MIN_JWT_TTL_SECONDS = 5 * 60; // Never issue sub-5-minute access tokens from misconfigured env vars
+
+export function resolveJwtTtl(): { expiresInSeconds: number; maxAgeMs: number } {
+  const raw = String(process.env.JWT_EXPIRES_IN || '').trim();
+  if (!raw) {
+    return { expiresInSeconds: DEFAULT_JWT_TTL_SECONDS, maxAgeMs: DEFAULT_JWT_TTL_SECONDS * 1000 };
+  }
+
+  let seconds = 0;
+  if (/^\d+$/.test(raw)) {
+    const n = Number.parseInt(raw, 10);
+    // Treat small bare integers (e.g. JWT_EXPIRES_IN=1 or 7) as days rather than ms
+    seconds = n <= 90 ? n * 24 * 60 * 60 : n;
+  } else {
+    const match = raw.match(/^(\d+(?:\.\d+)?)\s*(ms|s|m|h|d|w|y)$/i);
+    if (match) {
+      const val = Number.parseFloat(match[1]);
+      const unit = match[2].toLowerCase();
+      const mult: Record<string, number> = {
+        ms: 0.001,
+        s: 1,
+        m: 60,
+        h: 3600,
+        d: 86400,
+        w: 604800,
+        y: 31557600,
+      };
+      seconds = Math.floor(val * (mult[unit] || 0));
+    }
+  }
+
+  if (!Number.isFinite(seconds) || seconds < MIN_JWT_TTL_SECONDS) {
+    seconds = DEFAULT_JWT_TTL_SECONDS;
+  }
+  return { expiresInSeconds: seconds, maxAgeMs: seconds * 1000 };
+}
+
 export function signUserToken(user: {
   uid: string;
   role: 'patient' | 'provider' | 'admin' | string;
@@ -85,7 +123,7 @@ export function signUserToken(user: {
   adminRole?: string | null;
 }): string {
   const secret = getUserJwtSecret();
-  const expiresIn = (process.env.JWT_EXPIRES_IN || '7d') as SignOptions['expiresIn'];
+  const { expiresInSeconds } = resolveJwtTtl();
   const normalizedRole =
     user.role === 'service_provider'
       ? 'provider'
@@ -106,7 +144,7 @@ export function signUserToken(user: {
       type: 'user_access',
     },
     secret,
-    { algorithm: 'HS256', expiresIn }
+    { algorithm: 'HS256', expiresIn: expiresInSeconds as SignOptions['expiresIn'] }
   );
 }
 
@@ -123,29 +161,39 @@ export function verifyUserToken(token: string): UserJwtPayload | null {
 }
 
 export function isSecureRequest(req: Request): boolean {
-  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
-  return Boolean(req.secure || proto === 'https' || process.env.NODE_ENV === 'production');
+  const protoRaw = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  const firstProto = protoRaw.split(',')[0].trim();
+  return Boolean(req.secure || firstProto === 'https' || process.env.NODE_ENV === 'production');
 }
 
 export function attachAuthCookie(req: Request, res: Response, token: string): void {
   const secure = isSecureRequest(req);
+  const { maxAgeMs } = resolveJwtTtl();
   res.cookie('m2m_token', token, {
     httpOnly: true,
     secure,
     sameSite: secure ? 'none' : 'lax',
     ...(secure ? { partitioned: true } : {}),
-    maxAge: 7 * 24 * 60 * 60 * 1000,
+    maxAge: maxAgeMs,
     path: '/',
   });
 }
 
 export function clearAuthCookie(req: Request, res: Response): void {
   const secure = isSecureRequest(req);
-  res.clearCookie('m2m_token', {
-    httpOnly: true,
-    secure,
-    sameSite: secure ? 'none' : 'lax',
-    ...(secure ? { partitioned: true } : {}),
-    path: '/',
-  });
+  const variants: Array<{
+    httpOnly: boolean;
+    secure: boolean;
+    sameSite: 'none' | 'lax';
+    partitioned?: boolean;
+    path: string;
+  }> = [
+    { httpOnly: true, secure, sameSite: secure ? 'none' : 'lax', ...(secure ? { partitioned: true } : {}), path: '/' },
+    { httpOnly: true, secure: true, sameSite: 'none', partitioned: true, path: '/' },
+    { httpOnly: true, secure: true, sameSite: 'none', path: '/' },
+    { httpOnly: true, secure: false, sameSite: 'lax', path: '/' },
+  ];
+  for (const opts of variants) {
+    res.clearCookie('m2m_token', opts);
+  }
 }

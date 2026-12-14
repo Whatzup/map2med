@@ -119,11 +119,20 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
   const [preferredPaymentOption, setPreferredPaymentOption] = useState<'payu' | 'upi' | 'card' | 'cash'>('payu');
 
   const loadEligibleManualProviders = useCallback(async () => {
+    const sIds = cartItems.map(c => c.service.id).filter(Boolean);
+    if (sIds.length === 0) {
+      setEligibleManualProviders([]);
+      setSelectedNurseId('');
+      return;
+    }
     setIsLoadingManualProviders(true);
     setManualProvidersError(null);
     try {
-      const sIds = cartItems.map(c => c.service.id).filter(Boolean);
-      const list = await fetchEligibleProviders(sIds, undefined, undefined, undefined, 'choose');
+      const rawLat = selectedAddress?.latitude ?? patientUser?.latitude;
+      const rawLng = selectedAddress?.longitude ?? patientUser?.longitude;
+      const lat = typeof rawLat === 'number' ? rawLat : undefined;
+      const lng = typeof rawLng === 'number' ? rawLng : undefined;
+      const list = await fetchEligibleProviders(sIds, lat, lng, undefined, 'choose');
       const safeList = Array.isArray(list) ? list : [];
       setEligibleManualProviders(safeList);
       setSelectedNurseId(prev => (prev && safeList.some(p => p.id === prev) ? prev : (safeList[0]?.id || '')));
@@ -133,7 +142,7 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
     } finally {
       setIsLoadingManualProviders(false);
     }
-  }, [cartItems, fetchEligibleProviders]);
+  }, [cartItems, fetchEligibleProviders, selectedAddress?.latitude, selectedAddress?.longitude, patientUser?.latitude, patientUser?.longitude]);
 
   useEffect(() => {
     if (careAssignmentMode !== 'manual') return;
@@ -803,7 +812,11 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
                     </div>
                   ) : eligibleManualProviders.length === 0 ? (
                     <div className="p-4 rounded-xl border border-amber-200 bg-amber-50/80 text-center space-y-2">
-                      <p className="text-xs font-bold text-amber-950">No specialists currently available nearby</p>
+                      <p className="text-xs font-bold text-amber-950">
+                        {cartItems.length > 0
+                          ? `No providers currently online for ${cartItems.map(c => c.service.title).filter(Boolean).join(', ')} in your area`
+                          : 'No specialists currently available nearby'}
+                      </p>
                       <button
                         type="button"
                         onClick={() => setCareAssignmentMode('auto')}
@@ -858,12 +871,21 @@ export const Screen2Cart: React.FC<Screen2CartProps> = ({
                                 ) : (
                                   <span className="text-slate-500 font-semibold">Verified</span>
                                 )}
-                                {nurse.etaMinutes != null ? (
-                                  <span className="font-mono-num text-teal-800 font-bold">{nurse.etaMinutes}m</span>
-                                ) : nurse.distanceKm != null ? (
-                                  <span className="font-mono-num text-teal-800 font-bold">{nurse.distanceKm} km</span>
-                                ) : null}
+                                <span className="font-mono-num text-teal-800 font-bold truncate">
+                                  {nurse.distanceKm != null && nurse.etaMinutes != null
+                                    ? `${nurse.distanceKm} km · ${nurse.etaMinutes}m`
+                                    : nurse.distanceKm != null
+                                    ? `${nurse.distanceKm} km`
+                                    : nurse.etaMinutes != null
+                                    ? `${nurse.etaMinutes}m`
+                                    : ''}
+                                </span>
                               </div>
+                              {typeof nurse.hourlyRate === 'number' && nurse.hourlyRate > 0 && (
+                                <div className="text-[10px] font-mono-num font-bold text-slate-700">
+                                  ₹{nurse.hourlyRate}/hr
+                                </div>
+                              )}
                             </div>
                           </div>
                         );

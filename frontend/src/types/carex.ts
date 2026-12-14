@@ -190,6 +190,7 @@ export interface Booking {
   emergencyContactPhone?: string;
   otpCode?: string | null;
   startServiceOtp?: string | null;
+  completeServiceOtp?: string | null;
   start_otp?: string | null;
   visit_otp?: string | null;
   has_review?: boolean;
@@ -200,6 +201,7 @@ export interface Booking {
   isCompletedByPatient?: boolean;
   completedByPatientAt?: string;
   serviceStartedAt?: string;
+  serviceEndedAt?: string | null;
   currentEtaMinutes?: number;
   assignmentMode?: 'AUTO' | 'MANUAL';
   approvalStatus?: 'pending' | 'approved' | 'rejected';
@@ -267,6 +269,8 @@ export interface HealthcareProvider {
   distanceKm: number;
   etaMinutes: number;
   isAvailable: boolean;
+  isDispatchEligible?: boolean;
+  verificationStatus?: string;
   currentLocationName: string;
   latitude?: number | null;
   longitude?: number | null;

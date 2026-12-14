@@ -155,18 +155,39 @@ function parseCoord(val: unknown): number | null {
 
 async function fetchProviderMeta(
   conn: Parameters<Parameters<typeof withConnection>[0]>[0],
-  uid: string
+  uid: string,
+  userRow?: Record<string, any> | null
 ): Promise<Record<string, any> | null> {
-  const prow = await queryOne(
+  let prow = await queryOne(
     conn,
     `SELECT id, title, avatar, experience_years, hourly_rate, is_available,
-            current_location_name, verification_status
+            current_location_name, verification_status, average_rating, total_reviews
      FROM providers WHERE user_id = ? LIMIT 1;`,
     [uid]
   );
+  if (!prow) {
+    const provId = `prov-${uid.slice(-12)}`;
+    await executeStmt(
+      conn,
+      `INSERT IGNORE INTO providers
+        (id, user_id, title, experience_years, hourly_rate, is_available, current_location_name, verification_status, created_at)
+       VALUES (?, ?, 'Registered Nurse (RN)', 2, 55, 1, 'Delhi NCR', 'pending_review', NOW());`,
+      [provId, uid]
+    );
+    prow = await queryOne(
+      conn,
+      `SELECT id, title, avatar, experience_years, hourly_rate, is_available,
+              current_location_name, verification_status, average_rating, total_reviews
+       FROM providers WHERE user_id = ? OR id = ? LIMIT 1;`,
+      [uid, provId]
+    );
+  }
   if (!prow) return null;
   return {
     id: prow.id,
+    name: userRow?.name || '',
+    email: userRow?.email || '',
+    phone: userRow?.phone || '',
     title: prow.title,
     avatar: prow.avatar || '',
     experienceYears: Number(prow.experience_years || 1),
@@ -174,6 +195,8 @@ async function fetchProviderMeta(
     isAvailable: Boolean(prow.is_available),
     currentLocationName: prow.current_location_name || '',
     verificationStatus: prow.verification_status || 'pending_review',
+    rating: Number(prow.average_rating || 0),
+    reviewCount: Number(prow.total_reviews || 0),
   };
 }
 
@@ -405,6 +428,9 @@ export async function signupUser(
         );
         const txProviderMeta: Record<string, any> = {
           id: provId,
+          name,
+          email: normalizedEmail || '',
+          phone: normalizedPhone || '',
           title,
           avatar,
           experienceYears: expYears,
@@ -412,6 +438,8 @@ export async function signupUser(
           isAvailable: true,
           currentLocationName: address || 'Delhi NCR',
           verificationStatus: 'pending_review',
+          rating: 0,
+          reviewCount: 0,
         };
         await recordLoginAudit(conn, userId, 'signup_success', reqMeta?.ipAddress, reqMeta?.userAgent);
         return txProviderMeta;
@@ -584,8 +612,8 @@ export async function loginWithPassword(
     );
     await recordLoginAudit(conn, String(user.uid), 'password_login', reqMeta?.ipAddress, reqMeta?.userAgent);
 
-    const providerMeta = ['provider', 'service_provider'].includes(String(user.role))
-      ? await fetchProviderMeta(conn, String(user.uid))
+    const providerMeta = ['provider', 'service_provider'].includes(String(user.role).toLowerCase())
+      ? await fetchProviderMeta(conn, String(user.uid), user)
       : null;
 
     const userPayload = formatUserResponse(user, providerMeta);
@@ -1033,8 +1061,8 @@ export async function verifyOtp(
         `UPDATE users SET ${verifiedCol} = 1, last_login_at = NOW() WHERE uid = ?;`,
         [user.uid]
       );
-      if (['provider', 'service_provider'].includes(String(user.role))) {
-        providerMeta = await fetchProviderMeta(conn, String(user.uid));
+      if (['provider', 'service_provider'].includes(String(user.role).toLowerCase())) {
+        providerMeta = await fetchProviderMeta(conn, String(user.uid), user);
       }
     }
 
@@ -1227,8 +1255,8 @@ export async function verifyFirebaseTokenAndSyncUser(
       updateParams.push(user.uid);
       await executeStmt(conn, `UPDATE users SET ${updates.join(', ')} WHERE uid = ?;`, updateParams);
 
-      if (['provider', 'service_provider'].includes(String(user.role))) {
-        providerMeta = await fetchProviderMeta(conn, String(user.uid));
+      if (['provider', 'service_provider'].includes(String(user.role).toLowerCase())) {
+        providerMeta = await fetchProviderMeta(conn, String(user.uid), user);
       }
     }
 
@@ -1352,8 +1380,8 @@ export async function getCurrentAuthenticatedUser(uid: string): Promise<Record<s
   return withConnection(async (conn) => {
     const user = await queryOne(conn, 'SELECT * FROM users WHERE uid = ? LIMIT 1;', [uid]);
     if (!user) return null;
-    const providerMeta = ['provider', 'service_provider'].includes(String(user.role))
-      ? await fetchProviderMeta(conn, String(user.uid))
+    const providerMeta = ['provider', 'service_provider'].includes(String(user.role).toLowerCase())
+      ? await fetchProviderMeta(conn, String(user.uid), user)
       : null;
     return formatUserResponse(user, providerMeta);
   });

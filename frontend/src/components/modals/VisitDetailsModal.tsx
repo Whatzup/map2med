@@ -57,19 +57,55 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
   const [notes, setNotes] = useState(vitals.nurseNotes || '');
   const [isSaving, setIsSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [autoSaveState, setAutoSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const hasUserEditedVitalsRef = React.useRef(false);
 
   // Sync vitals inputs whenever a different booking is opened
   useEffect(() => {
     const v = booking?.vitalsRecorded || {};
-    setBpSys(v.bloodPressure?.split('/')[0] || (v as any).bp?.split('/')[0] || '');
-    setBpDia(v.bloodPressure?.split('/')[1] || (v as any).bp?.split('/')[1] || '');
-    setPulse(v.pulseRate || (v as any).pulse || '');
-    setTemp(v.temperature || (v as any).temp || '');
-    setSpo2(v.spO2 || (v as any).spo2 || '');
+    hasUserEditedVitalsRef.current = false;
+    setBpSys(v.bloodPressure?.split('/')[0]?.replace(/[^\d]/g, '') || (v as any).bp?.split('/')[0] || '');
+    setBpDia(v.bloodPressure?.split('/')[1]?.replace(/[^\d]/g, '') || (v as any).bp?.split('/')[1] || '');
+    setPulse((v.pulseRate || (v as any).pulse || '').toString().replace(/\s*bpm/i, ''));
+    setTemp((v.temperature || (v as any).temp || '').toString().replace(/\s*°F/i, ''));
+    setSpo2((v.spO2 || (v as any).spo2 || '').toString().replace(/%/g, ''));
     setGlucose(v.nurseNotes?.match(/Glucose:\s*(\d+)/i)?.[1] || '');
     setNotes(v.nurseNotes || '');
     setSavedSuccess(false);
+    setAutoSaveState('idle');
   }, [booking?.id, booking?.vitalsRecorded]);
+
+  // Debounced auto-save for active in-progress visits
+  useEffect(() => {
+    if (!booking || !onSaveVitals || !isProviderView) return;
+    const st = (booking.status || '').toLowerCase();
+    const isActiveTreatment = st === 'in_progress' || st === 'service_started' || st === 'awaiting_completion_confirmation';
+    if (!isActiveTreatment || !hasUserEditedVitalsRef.current) return;
+
+    const timer = window.setTimeout(async () => {
+      setAutoSaveState('saving');
+      try {
+        const formattedBp = (bpSys && bpDia) ? `${bpSys.trim()}/${bpDia.trim()}` : (bpSys ? `${bpSys.trim()}` : '');
+        const formattedNotes = notes
+          ? (glucose ? `${notes} (Glucose: ${glucose} mg/dL)` : notes)
+          : (glucose ? `Glucose: ${glucose} mg/dL` : '');
+        await onSaveVitals(booking.id, {
+          bloodPressure: formattedBp ? `${formattedBp} mmHg` : undefined,
+          pulseRate: pulse.trim() ? `${pulse.trim()} bpm` : undefined,
+          temperature: temp.trim() ? `${temp.trim()} °F` : undefined,
+          spO2: spo2.trim() ? `${spo2.trim()}%` : undefined,
+          nurseNotes: formattedNotes || undefined,
+          recordedAt: new Date().toISOString(),
+        });
+        setAutoSaveState('saved');
+        hasUserEditedVitalsRef.current = false;
+      } catch {
+        setAutoSaveState('idle');
+      }
+    }, 700);
+
+    return () => window.clearTimeout(timer);
+  }, [booking, isProviderView, onSaveVitals, bpSys, bpDia, pulse, temp, spo2, glucose, notes]);
 
   // Keyboard Escape listener
   useEffect(() => {
@@ -510,19 +546,23 @@ export const VisitDetailsModal: React.FC<VisitDetailsModalProps> = ({
             </div>
           </div>
 
-          {/* SECTION 2: EDITABLE VITALS FORM FOR IN-PROGRESS VISITS / PROVIDERS */}
-          {(isProviderView || booking.status === 'in_progress' || booking.status === 'arrived') && onSaveVitals && (
-            <form onSubmit={handleSave} className="bg-emerald-50/50 border border-emerald-200 rounded-2xl p-4 space-y-3">
+          {/* SECTION 2: EDITABLE VITALS FORM FOR IN-PROGRESS VISITS / PROVIDERS (Locked when completed) */}
+          {statusLower !== 'completed' && (isProviderView || booking.status === 'in_progress' || booking.status === 'arrived') && onSaveVitals && (
+            <form onSubmit={handleSave} onChange={() => { hasUserEditedVitalsRef.current = true; }} className="bg-emerald-50/50 border border-emerald-200 rounded-2xl p-4 space-y-3">
               <div className="flex items-center justify-between">
                 <h4 className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5 uppercase tracking-wider">
                   <Sparkles className="w-4 h-4 text-emerald-700" />
                   <span>Record / Update Vitals For This Visit</span>
                 </h4>
-                {savedSuccess && (
+                {(savedSuccess || autoSaveState === 'saved') ? (
                   <span className="text-xs font-bold text-emerald-800 bg-emerald-100 px-2.5 py-0.5 rounded-full flex items-center gap-1 border border-emerald-200">
-                    <Check className="w-3.5 h-3.5 text-emerald-600" /> Saved to Chart!
+                    <Check className="w-3.5 h-3.5 text-emerald-600" /> Saved
                   </span>
-                )}
+                ) : autoSaveState === 'saving' ? (
+                  <span className="text-xs font-bold text-slate-600 bg-slate-100 px-2.5 py-0.5 rounded-full">
+                    Saving...
+                  </span>
+                ) : null}
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">

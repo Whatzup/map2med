@@ -450,7 +450,7 @@ export const NearbyView: React.FC = () => {
 
       const distVal = typeof p.distanceKm === 'number' ? p.distanceKm : 0;
       const matchesDist = distVal <= maxDistance;
-      const matchesAvail = !onlyAvailable || p.isAvailable;
+      const matchesAvail = !onlyAvailable || (p.isAvailable && p.isDispatchEligible !== false);
 
       const q = searchQuery.toLowerCase().trim();
       const matchesQuery =

@@ -45,18 +45,6 @@ export const PROVIDER_EXCLUSIVITY_SQL = `
   AND COALESCE(u.account_status, 'active') = 'active'
   AND COALESCE(p.verification_status, 'pending_review') = 'approved'
   AND (p.license_expires_at IS NULL OR p.license_expires_at >= CURDATE())
-  AND (
-    EXISTS (
-      SELECT 1 FROM provider_skills ps_ver
-      WHERE ps_ver.provider_id = p.id
-        AND ps_ver.is_verified = 1
-    )
-    OR EXISTS (
-      SELECT 1 FROM provider_documents pd_ver
-      WHERE pd_ver.provider_id = p.id
-        AND pd_ver.status = 'verified'
-    )
-  )
   AND NOT EXISTS (
     SELECT 1 FROM provider_documents pd_rej
     WHERE pd_rej.provider_id = p.id
@@ -755,10 +743,11 @@ export async function queryEligibleProvidersInDb(
 
   const allSkillRows = await queryAll(
     conn,
-    `SELECT ps.provider_id, ps.skill_id, ps.proficiency_level, cs.skill_name
+    `SELECT ps.provider_id, ps.skill_id, ps.proficiency_level, ps.is_verified, cs.skill_name
      FROM provider_skills ps
      JOIN clinical_skills cs ON ps.skill_id = cs.id
-     WHERE ps.provider_id IN (${candPh}) AND ps.is_verified = 1;`,
+     WHERE ps.provider_id IN (${candPh})
+     ORDER BY ps.is_verified DESC;`,
     candidateIds
   );
   const skillsByProvider: Record<string, DbRow[]> = {};
@@ -859,17 +848,20 @@ export async function queryEligibleProvidersInDb(
 
     let distanceKm: number | null = null;
     let etaMinutes: number | null = null;
-    if (
+    const hasValidPatientCoords =
       patientLat !== null &&
       patientLng !== null &&
+      !(Math.abs(patientLat) < 0.0001 && Math.abs(patientLng) < 0.0001);
+    const hasValidProvCoords =
       prov.latitude !== null &&
       prov.latitude !== undefined &&
       prov.longitude !== null &&
-      prov.longitude !== undefined
-    ) {
+      prov.longitude !== undefined &&
+      !(Math.abs(Number(prov.latitude)) < 0.0001 && Math.abs(Number(prov.longitude)) < 0.0001);
+    if (hasValidPatientCoords && hasValidProvCoords) {
       distanceKm = calculateHaversineDistance(
-        patientLat,
-        patientLng,
+        patientLat as number,
+        patientLng as number,
         Number(prov.latitude),
         Number(prov.longitude)
       );

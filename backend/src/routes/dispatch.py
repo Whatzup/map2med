@@ -108,7 +108,7 @@ def get_eligible_providers(
                     patient_id=patientId,
                 )
 
-            return dispatch_service.query_eligible_providers_in_db(
+            res = dispatch_service.query_eligible_providers_in_db(
                 conn,
                 service_ids,
                 resolved_lat,
@@ -116,6 +116,10 @@ def get_eligible_providers(
                 exclude_ids,
                 mode=mode,
             )
+            if isinstance(res, dict) and "providers" in res:
+                return res
+            providers_list = res if isinstance(res, list) else []
+            return {"providers": providers_list, "count": len(providers_list)}
     except Exception as err:
         return _db_unavailable_response(err)
 

@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import { NO_STORE_HEADERS } from '../config.ts';
 import { queryOne, withConnection } from '../db.ts';
 import { getAdminJwtSecret } from '../services/adminAuth.ts';
-import { verifyUserToken } from '../utils/authHelpers.ts';
+import { clearAuthCookie, verifyUserToken } from '../utils/authHelpers.ts';
 
 export interface AuthUser {
   uid: string;
@@ -125,6 +125,34 @@ export function optionalAuth() {
   };
 }
 
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function hasBearerHeader(req: Request): boolean {
+  const authHeader = String(req.headers.authorization || '').trim();
+  return authHeader.toLowerCase().startsWith('bearer ') && authHeader.slice(7).trim().length > 0;
+}
+
+function isCookieMutationOriginAllowed(req: Request): boolean {
+  if (!MUTATING_METHODS.has(req.method.toUpperCase())) return true;
+  if (hasBearerHeader(req)) return true;
+  if (req.headers['x-requested-with']) return true;
+
+  const origin = String(req.headers.origin || '').trim();
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const expectedHosts = new Set(
+      [req.headers['x-forwarded-host'], req.headers.host]
+        .flatMap((v) => String(v || '').split(','))
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    return expectedHosts.size === 0 || expectedHosts.has(originHost);
+  } catch {
+    return false;
+  }
+}
+
 export function requireAuth() {
   return async (req: AuthRequest, res: Response, next: NextFunction) => {
     const token = extractRequestToken(req);
@@ -132,14 +160,29 @@ export function requireAuth() {
       setNoStore(res);
       return res.status(401).json({ success: false, message: 'Authentication required.', error: 'Authentication required.' });
     }
+    if (!isCookieMutationOriginAllowed(req)) {
+      setNoStore(res);
+      return res.status(403).json({ success: false, message: 'Cross-site request blocked.', error: 'Cross-site request blocked.' });
+    }
     const decoded = decodeAnyAccessToken(token);
     if (!decoded) {
+      const cookies = (req as Request & { cookies?: Record<string, string> }).cookies;
+      if (cookies?.m2m_token) {
+        clearAuthCookie(req, res);
+      }
+      if (!cookies?.m2m_token && cookies?.m2m_admin_token) {
+        res.clearCookie('m2m_admin_token', { path: '/' });
+      }
       setNoStore(res);
       return res.status(401).json({ success: false, message: 'Invalid or expired session.', error: 'Invalid or expired session.' });
     }
     try {
       const verified = await resolveVerifiedActiveUser(decoded);
       if (!verified) {
+        const cookies = (req as Request & { cookies?: Record<string, string> }).cookies;
+        if (cookies?.m2m_token) {
+          clearAuthCookie(req, res);
+        }
         setNoStore(res);
         return res.status(401).json({ success: false, message: 'Account unavailable or suspended.', error: 'Account unavailable or suspended.' });
       }

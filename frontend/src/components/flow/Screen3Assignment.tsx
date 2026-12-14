@@ -714,7 +714,11 @@ export const Screen3Assignment: React.FC<Screen3AssignmentProps> = ({
                 </div>
               ) : eligibleProviders.length === 0 ? (
                 <div className="p-6 text-center bg-white rounded-2xl border border-slate-200 space-y-3">
-                  <p className="text-xs font-bold text-slate-700">No specialists currently available nearby</p>
+                  <p className="text-xs font-bold text-slate-700">
+                    {activeBooking?.serviceName
+                      ? `No providers currently online for ${activeBooking.serviceName} in your area`
+                      : 'No specialists currently available nearby'}
+                  </p>
                   <button
                     type="button"
                     onClick={handleSwitchToAuto}

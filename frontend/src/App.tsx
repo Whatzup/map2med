@@ -36,6 +36,7 @@ import { OnboardingContainer } from './components/onboarding/OnboardingContainer
 const AppContent: React.FC = () => {
   const { 
     isLoggedIn,
+    isAuthResolved,
     setIsLoggedIn,
     activeTab, 
     setActiveTab,
@@ -417,6 +418,20 @@ const AppContent: React.FC = () => {
         );
     }
   };
+
+  if (!isAuthResolved && isLoggedIn) {
+    return (
+      <div className="min-h-screen bg-[#f6f8f7] text-slate-800 flex items-center justify-center p-6">
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-2xs text-center space-y-3 max-w-xs w-full">
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto">
+            <RefreshCw className="w-5 h-5 animate-spin" />
+          </div>
+          <p className="text-sm font-bold text-slate-900">Restoring your session...</p>
+          <p className="text-xs text-slate-500">Verifying credentials with Map2Medic.</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!isLoggedIn) {
     return (

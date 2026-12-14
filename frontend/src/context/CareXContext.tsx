@@ -299,6 +299,8 @@ interface CareXContextType {
 
   // Session state
   isLoggedIn: boolean;
+  isAuthResolved: boolean;
+  authenticatedRole: UserRole | 'admin' | null;
   setIsLoggedIn: (loggedIn: boolean) => void;
   logout: () => Promise<void>;
 
@@ -325,6 +327,7 @@ interface CareXContextType {
   startActiveBookingJourney: (bookingId?: string, etaMinutes?: number) => Promise<any>;
   markActiveBookingArrived: (bookingId?: string) => Promise<any>;
   verifyOtpAndStartService: (otp: string, bookingId?: string) => Promise<{ success: boolean; error?: string; booking?: Booking }>;
+  verifyCheckoutOtpAndComplete: (otp: string, bookingId?: string) => Promise<{ success: boolean; error?: string; booking?: Booking }>;
   updateBookingItemStatus: (itemId: string, status: 'Pending' | 'In Progress' | 'Completed', bookingId?: string) => Promise<void>;
   completeBookingByProvider: (bookingId?: string) => Promise<any>;
   completeBookingByPatient: (bookingId?: string) => Promise<any>;
@@ -350,8 +353,11 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return saved === 'provider' ? 'provider' : 'patient';
   });
 
-  // Always default to 'home'
-  const [activeTab, setActiveTabState] = useState<NavigationTab>('home');
+  // Default to role-appropriate home tab on initial load / browser reload
+  const [activeTab, setActiveTabState] = useState<NavigationTab>(() => {
+    const savedRole = localStorage.getItem('carex_active_role');
+    return savedRole === 'provider' ? 'provider-visits' : 'home';
+  });
 
   // 5-Screen Patient Flow mode & screen index
   const [patientFlowMode, setPatientFlowMode] = useState<'simulator' | 'panoramic'>('simulator');
@@ -510,9 +516,13 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const val = localStorage.getItem('carex_is_logged_in');
     return val === 'true';
   });
+  const [isAuthResolved, setIsAuthResolvedState] = useState<boolean>(false);
+  const [authenticatedRole, setAuthenticatedRoleState] = useState<UserRole | 'admin' | null>(null);
 
   const patientUserRef = useRef<PatientUser>(patientUser);
   const isLoggedInRef = useRef<boolean>(isLoggedIn);
+  const isAuthResolvedRef = useRef<boolean>(false);
+  const authenticatedRoleRef = useRef<UserRole | 'admin' | null>(null);
   const activeRoleRef = useRef<UserRole>(activeRole);
   const bookingsRef = useRef<Booking[]>(bookings);
 
@@ -523,6 +533,14 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   useEffect(() => {
     isLoggedInRef.current = isLoggedIn;
   }, [isLoggedIn]);
+
+  useEffect(() => {
+    isAuthResolvedRef.current = isAuthResolved;
+  }, [isAuthResolved]);
+
+  useEffect(() => {
+    authenticatedRoleRef.current = authenticatedRole;
+  }, [authenticatedRole]);
 
   useEffect(() => {
     activeRoleRef.current = activeRole;
@@ -650,6 +668,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [mapServerCartRowsToFlowItems]);
 
   useEffect(() => {
+    if (!isAuthResolved) return;
     if (isLoggedIn && patientUser?.id) {
       fetchUserAddresses(patientUser.id);
       if (activeRoleRef.current === 'patient') {
@@ -658,7 +677,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } else if (!isLoggedIn) {
       setCartItems([]);
     }
-  }, [isLoggedIn, patientUser?.id, fetchUserAddresses, fetchUserCart]);
+  }, [isAuthResolved, isLoggedIn, patientUser?.id, fetchUserAddresses, fetchUserCart]);
 
   const setSelectedAddress = useCallback((addr: SavedAddress | null) => {
     setSelectedAddressState(addr);
@@ -779,12 +798,54 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalRole, setAuthModalRole] = useState<UserRole>('patient');
   const [authModalInitialMode, setAuthModalInitialMode] = useState<'login' | 'signup'>('login');
+  const isAuthModalOpenRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    isAuthModalOpenRef.current = isAuthModalOpen;
+  }, [isAuthModalOpen]);
 
   const openAuthModal = useCallback((role: UserRole = 'patient', initialMode: 'login' | 'signup' = 'login') => {
     setAuthModalRole(role);
     setAuthModalInitialMode(initialMode);
     setIsAuthModalOpen(true);
   }, []);
+
+  const isSessionAuthError = (err: unknown): boolean => {
+    if (!(err instanceof ApiError)) return false;
+    if (err.status === 401) return true;
+    const msg = String(err.message || '').toLowerCase();
+    return (
+      err.status === 403 &&
+      (msg.includes('expired') || msg.includes('authentication required'))
+    );
+  };
+
+  const handleSessionExpired = useCallback(
+    (roleHint?: UserRole) => {
+      const wasLoggedIn = isLoggedInRef.current;
+      const alreadyPrompted = !wasLoggedIn && isAuthModalOpenRef.current;
+      setAuthToken(null);
+      isLoggedInRef.current = false;
+      authenticatedRoleRef.current = null;
+      isAuthResolvedRef.current = true;
+      setIsLoggedInState(false);
+      setAuthenticatedRoleState(null);
+      setIsAuthResolvedState(true);
+      setActiveProviderIdState('');
+      setDbError(null);
+      try {
+        localStorage.removeItem('carex_is_logged_in');
+        localStorage.removeItem('carex_active_provider_id');
+      } catch {}
+      if (wasLoggedIn) {
+        showToast('Session Expired', 'Your session expired. Please sign in again to continue.', 'warning');
+      }
+      if (!alreadyPrompted) {
+        openAuthModal(roleHint || (activeRoleRef.current === 'provider' ? 'provider' : 'patient'), 'login');
+      }
+    },
+    [openAuthModal, showToast]
+  );
 
   // Logged in provider ID tracking
   const [activeProviderId, setActiveProviderIdState] = useState<string>(() => {
@@ -821,8 +882,12 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch {}
 
     isLoggedInRef.current = false;
+    authenticatedRoleRef.current = null;
+    isAuthResolvedRef.current = true;
     patientUserRef.current = EMPTY_PATIENT;
     setIsLoggedInState(false);
+    setAuthenticatedRoleState(null);
+    setIsAuthResolvedState(true);
     localStorage.removeItem('carex_is_logged_in');
     localStorage.removeItem('carex_active_role');
     localStorage.removeItem('carex_active_provider_id');
@@ -851,13 +916,18 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
 
   const resolveNotificationTargetId = useCallback(() => {
+    if (!isLoggedInRef.current) return '';
     if (activeRole === 'provider') {
-      return activeProviderId || providers[0]?.id || patientUser.id || '';
+      if (authenticatedRoleRef.current !== 'provider' && authenticatedRoleRef.current !== 'admin') {
+        return '';
+      }
+      return activeProviderId || '';
     }
-    return patientUser.id || patientUser.phone || 'usr-default';
-  }, [activeRole, activeProviderId, providers, patientUser.id, patientUser.phone]);
+    return patientUser.id || patientUser.phone || '';
+  }, [activeRole, activeProviderId, patientUser.id, patientUser.phone]);
 
   const fetchNotifications = useCallback(async (force: boolean = false) => {
+    if (!isAuthResolvedRef.current || !isLoggedInRef.current) return;
     const uid = resolveNotificationTargetId();
     if (!uid) return;
     if (!force && notifInFlightRef.current) {
@@ -930,10 +1000,10 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const unreadNotifCount = notifications.filter(n => !n.isRead).length;
 
   useEffect(() => {
-    if (isLoggedIn) {
+    if (isAuthResolved && isLoggedIn) {
       fetchNotifications();
     }
-  }, [isLoggedIn, activeRole, activeProviderId, fetchNotifications]);
+  }, [isAuthResolved, isLoggedIn, activeRole, authenticatedRole, activeProviderId, fetchNotifications]);
 
   // Function to re-fetch live data from Hostinger MySQL database (zero static/mock fallbacks)
   const refreshData = useCallback(async (forceFull: boolean = false) => {
@@ -1136,6 +1206,31 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           setProviders([]);
         }
 
+        if (
+          currentLoggedIn &&
+          ((bookRes.status === 'rejected' &&
+            bookRes.reason instanceof ApiError &&
+            bookRes.reason.status === 401) ||
+            (profileRes.status === 'rejected' &&
+              profileRes.reason instanceof ApiError &&
+              profileRes.reason.status === 401))
+        ) {
+          if (isAuthResolvedRef.current) {
+            handleSessionExpired(currentRole === 'provider' ? 'provider' : 'patient');
+          } else {
+            setAuthToken(null);
+            isLoggedInRef.current = false;
+            authenticatedRoleRef.current = null;
+            setIsLoggedInState(false);
+            setAuthenticatedRoleState(null);
+            setActiveProviderIdState('');
+            try {
+              localStorage.removeItem('carex_is_logged_in');
+              localStorage.removeItem('carex_active_provider_id');
+            } catch {}
+          }
+        }
+
         if (currentLoggedIn && bookRes.status === 'fulfilled' && Array.isArray(bookRes.value)) {
           const validBookings = bookRes.value.filter((b: any) => Boolean(b && typeof b === 'object' && b.id && b.status));
           setBookings(validBookings);
@@ -1144,10 +1239,12 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       } catch (err) {
         console.warn('DB sync warning:', err);
-        setIsDbAvailable(false);
-        setDbError('Database Connection Error / Service Unavailable');
-        setProviders([]);
-        setBookings([]);
+        if (isServiceUnavailableError(err)) {
+          setIsDbAvailable(false);
+          setDbError('Database Connection Error / Service Unavailable');
+          setProviders([]);
+          setBookings([]);
+        }
       } finally {
         refreshInFlightRef.current = null;
         setIsLoadingDb(false);
@@ -1207,6 +1304,13 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
         return parsed;
       } catch (err: any) {
+        if (isSessionAuthError(err)) {
+          handleSessionExpired('provider');
+          throw err;
+        }
+        if (err instanceof ApiError && !isServiceUnavailableError(err)) {
+          throw err;
+        }
         const msg = err?.message || 'Database Connection Error / Service Unavailable';
         setIsDbAvailable(false);
         setDbError(msg);
@@ -1220,7 +1324,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } finally {
       delete providerVisitsInFlightRef.current[key];
     }
-  }, []);
+  }, [handleSessionExpired]);
 
   const fetchVisitDetail = useCallback(async (visitId: string, providerId?: string): Promise<Booking | null> => {
     try {
@@ -1365,6 +1469,10 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             existing.requestExpiresAt === merged.requestExpiresAt &&
             existing.isCompletedByPatient === merged.isCompletedByPatient &&
             existing.isCompletedByProvider === merged.isCompletedByProvider &&
+            existing.startServiceOtp === merged.startServiceOtp &&
+            existing.completeServiceOtp === merged.completeServiceOtp &&
+            existing.serviceStartedAt === merged.serviceStartedAt &&
+            existing.serviceEndedAt === merged.serviceEndedAt &&
             existing.has_review === merged.has_review &&
             existing.hasReview === merged.hasReview &&
             JSON.stringify(existing.review || null) === JSON.stringify(merged.review || null) &&
@@ -1464,13 +1572,19 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [invalidateProviderVisitsCache, fetchNotifications]);
 
   const wsProviderId =
-    activeRole === 'provider' ? activeProviderId || providers[0]?.id || '' : '';
+    isAuthResolved && isLoggedIn && authenticatedRole === 'provider' && activeRole === 'provider'
+      ? activeProviderId || ''
+      : '';
   const wsUserId =
-    activeRole === 'patient' ? patientUser.id || 'usr-patient-default' : '';
+    isAuthResolved && isLoggedIn && activeRole === 'patient' ? patientUser.id || '' : '';
 
   // Real-time WebSocket subscription (replaces 2s HTTP polling & BroadcastChannel)
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    if (!isAuthResolved || !isLoggedIn) {
+      setIsRealtimeConnected(false);
+      return;
+    }
     if (activeRole === 'provider' && !wsProviderId) {
       setIsRealtimeConnected(false);
       return;
@@ -1507,6 +1621,8 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       client.disconnect();
     };
   }, [
+    isAuthResolved,
+    isLoggedIn,
     activeRole,
     wsUserId,
     wsProviderId,
@@ -1529,23 +1645,26 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
 
       const rawRole = String(data?.role || data?.user?.role || fallbackRole || 'patient').toLowerCase();
-      const resolvedRole: UserRole = rawRole === 'provider' ? 'provider' : 'patient';
-
-      isLoggedInRef.current = true;
-      activeRoleRef.current = resolvedRole;
-      setIsLoggedInState(true);
-      setActiveRoleState(resolvedRole);
-      try {
-        localStorage.setItem('carex_is_logged_in', 'true');
-        localStorage.setItem('carex_active_role', resolvedRole);
-      } catch {}
+      const verifiedAccountRole: UserRole | 'admin' =
+        rawRole === 'admin'
+          ? 'admin'
+          : rawRole === 'provider' || rawRole === 'service_provider'
+          ? 'provider'
+          : 'patient';
+      const resolvedRole: UserRole = verifiedAccountRole === 'provider' ? 'provider' : 'patient';
 
       const u = data?.user;
+      let resolvedProviderId = '';
+
       if (u) {
         if (resolvedRole === 'patient') {
-          localStorage.removeItem('carex_saved_addresses');
-          localStorage.removeItem('carex_selected_address');
-          localStorage.removeItem('carex_flow_address');
+          setActiveProviderIdState('');
+          try {
+            localStorage.removeItem('carex_active_provider_id');
+            localStorage.removeItem('carex_saved_addresses');
+            localStorage.removeItem('carex_selected_address');
+            localStorage.removeItem('carex_flow_address');
+          } catch {}
           const pat = u.patient;
           let mergedPatient: PatientUser = {
             ...EMPTY_PATIENT,
@@ -1619,36 +1738,91 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             });
           }
         } else if (resolvedRole === 'provider') {
-          const prov = u.provider || data.provider || providers.find(
-            (p) =>
-              (u.email && p.email?.toLowerCase() === String(u.email).toLowerCase()) ||
-              (u.phone && p.phone === u.phone)
-          );
-          if (prov?.id) {
-            setActiveProviderId(prov.id);
-          } else {
-            const freshProviders = await api.getProviders().catch(() => []);
-            const matchedFresh = freshProviders.find(
-              (p: any) =>
+          let provMeta =
+            u.provider ||
+            data.provider ||
+            providers.find(
+              (p) =>
                 (u.email && p.email?.toLowerCase() === String(u.email).toLowerCase()) ||
                 (u.phone && p.phone === u.phone)
-            );
-            const finalId = matchedFresh ? matchedFresh.id : (u.id || u.uid || '');
-            if (finalId) {
-              setActiveProviderId(finalId);
+            ) ||
+            null;
+
+          if (!provMeta?.id) {
+            const freshProviders = await api.getProviders().catch(() => []);
+            if (Array.isArray(freshProviders) && freshProviders.length > 0) {
+              setProviders(freshProviders);
+              provMeta =
+                freshProviders.find(
+                  (p: any) =>
+                    (u.email && p.email?.toLowerCase() === String(u.email).toLowerCase()) ||
+                    (u.phone && p.phone === u.phone)
+                ) || null;
             }
+          }
+
+          resolvedProviderId = String(provMeta?.id || u.id || u.uid || '');
+          if (resolvedProviderId) {
+            setActiveProviderId(resolvedProviderId);
+            setProviders((prev) => {
+              if (prev.some((p) => p.id === resolvedProviderId)) return prev;
+              const seededProvider: HealthcareProvider = {
+                id: resolvedProviderId,
+                name: provMeta?.name || u.name || u.fullName || 'Care Specialist',
+                title: provMeta?.title || 'Registered Nurse (RN)',
+                avatar: provMeta?.avatar || u.avatar || '/assets/ui/hero_doctor.png',
+                rating: Number(provMeta?.rating || 0),
+                reviewCount: Number(provMeta?.reviewCount || 0),
+                experienceYears: Number(provMeta?.experienceYears || 1),
+                distanceKm: 0,
+                etaMinutes: 0,
+                isAvailable: Boolean(provMeta?.isAvailable ?? true),
+                currentLocationName: provMeta?.currentLocationName || 'Delhi NCR',
+                badges: Array.isArray(provMeta?.badges) ? provMeta.badges : [],
+                hourlyRate: Number(provMeta?.hourlyRate || 55),
+                completedVisits: 0,
+                phone: provMeta?.phone || u.phone || '',
+                email: provMeta?.email || u.email || '',
+                bio: provMeta?.bio || '',
+                documents: [],
+                pendingPayout: 0,
+                totalEarningsMonth: 0,
+                verificationStatus: provMeta?.verificationStatus || 'pending_review',
+              };
+              return [seededProvider, ...prev];
+            });
           }
         }
       }
 
-      if (navigateAfterLogin && resolvedRole === 'provider') {
-        setActiveTabState('provider-visits');
+      isLoggedInRef.current = true;
+      isAuthResolvedRef.current = true;
+      authenticatedRoleRef.current = verifiedAccountRole;
+      activeRoleRef.current = resolvedRole;
+      setIsLoggedInState(true);
+      setIsAuthResolvedState(true);
+      setAuthenticatedRoleState(verifiedAccountRole);
+      setActiveRoleState(resolvedRole);
+      setIsDbAvailable(true);
+      setDbError(null);
+      try {
+        localStorage.setItem('carex_is_logged_in', 'true');
+        localStorage.setItem('carex_active_role', resolvedRole);
+      } catch {}
+
+      if (navigateAfterLogin) {
+        if (resolvedRole === 'provider') {
+          setActiveTabState('provider-visits');
+        } else {
+          setActiveTabState('home');
+          setFlowCurrentScreen(1);
+        }
       }
       setIsAuthModalOpen(false);
-      await refreshData(false);
+      await refreshData(true);
       return resolvedRole;
     },
-    [providers, refreshData]
+    [providers, refreshData, setFlowCurrentScreen]
   );
 
   // Initial auth capabilities & HttpOnly cookie/JWT session hydration on mount
@@ -1668,19 +1842,34 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
         if (!active) return;
         if (meRes && 'user' in meRes && meRes.user) {
-          await applyAuthenticatedSession({ user: meRes.user, role: meRes.user.role }, meRes.user.role, false);
+          await applyAuthenticatedSession(
+            { user: meRes.user, role: meRes.user.role, token: (meRes as any).token },
+            meRes.user.role,
+            false
+          );
         } else {
           if (meRes && 'unauthorized' in meRes) {
             setAuthToken(null);
             isLoggedInRef.current = false;
+            authenticatedRoleRef.current = null;
             setIsLoggedInState(false);
-            localStorage.removeItem('carex_is_logged_in');
+            setAuthenticatedRoleState(null);
+            setActiveProviderIdState('');
+            try {
+              localStorage.removeItem('carex_is_logged_in');
+              localStorage.removeItem('carex_active_provider_id');
+            } catch {}
           }
           await refreshData();
         }
       } catch {
         if (active) {
           await refreshData();
+        }
+      } finally {
+        if (active) {
+          isAuthResolvedRef.current = true;
+          setIsAuthResolvedState(true);
         }
       }
     })();
@@ -2039,6 +2228,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       age: computedAge
     };
 
+    const prevProvidersSnapshot = providers;
     setProviders(prev => {
       const exists = prev.some(p => p.id === providerId);
       if (exists) {
@@ -2076,6 +2266,11 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       await api.updateProviderProfile(providerId, finalData);
     } catch (err: any) {
+      setProviders(prevProvidersSnapshot);
+      if (isSessionAuthError(err)) {
+        handleSessionExpired('provider');
+        throw err;
+      }
       console.warn('MySQL provider sync notice:', err);
       const msg = err?.message || 'Database Connection Error / Service Unavailable';
       if (isServiceUnavailableError(err)) {
@@ -2085,6 +2280,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } else {
         showToast('Profile Sync Failed', msg, 'error');
       }
+      throw err;
     }
   };
 
@@ -2095,6 +2291,10 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setProviders(prev => prev.map(p => (p.id === providerId ? { ...p, pendingPayout: 0 } : p)));
       showToast('Payout Requested', `₹${amount.toFixed(2)} payout logged to MySQL ledger.`, 'success');
     } catch (err: any) {
+      if (isSessionAuthError(err)) {
+        handleSessionExpired('provider');
+        return;
+      }
       const msg = err?.message || 'Database Connection Error / Service Unavailable';
       if (isServiceUnavailableError(err)) {
         setIsDbAvailable(false);
@@ -2113,6 +2313,10 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       await refreshData();
       showToast('Document Uploaded', `"${fileName}" submitted for Medical Board audit and approval.`, 'info');
     } catch (err: any) {
+      if (isSessionAuthError(err)) {
+        handleSessionExpired('provider');
+        return;
+      }
       console.warn('Hostinger MySQL doc sync warning:', err);
       const msg = err?.message || 'Database Connection Error / Service Unavailable';
       if (isServiceUnavailableError(err)) {
@@ -2597,19 +2801,28 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // 5. Toggle Provider Availability
   const toggleProviderAvailability = async (providerId: string) => {
     const prov = providers.find(p => p.id === providerId);
-    const nextState = !prov?.isAvailable;
+    const prevState = Boolean(prov?.isAvailable);
+    const nextState = !prevState;
+
+    setProviders(prev => prev.map(p => (p.id === providerId ? { ...p, isAvailable: nextState } : p)));
 
     try {
-      await api.toggleProviderAvailability(providerId, nextState);
-      setProviders(prev => prev.map(p => (p.id === providerId ? { ...p, isAvailable: nextState } : p)));
+      const res = await api.toggleProviderAvailability(providerId, nextState);
+      const confirmedState = typeof res?.isAvailable === 'boolean' ? res.isAvailable : nextState;
+      setProviders(prev => prev.map(p => (p.id === providerId ? { ...p, isAvailable: confirmedState } : p)));
       showToast(
-        nextState ? 'You are Online' : 'You are Offline',
-        nextState ? 'Ready to accept incoming home visits' : 'Dispatches paused',
-        nextState ? 'success' : 'warning'
+        confirmedState ? 'You are On-Duty' : 'You are Off-Duty',
+        confirmedState ? 'Ready to accept incoming home visits' : 'Dispatches paused',
+        confirmedState ? 'success' : 'warning'
       );
       await refreshData();
     } catch (err: any) {
-      console.error('Hostinger MySQL provider update error:', err);
+      setProviders(prev => prev.map(p => (p.id === providerId ? { ...p, isAvailable: prevState } : p)));
+      if (isSessionAuthError(err)) {
+        handleSessionExpired('provider');
+        return;
+      }
+      console.warn('Hostinger MySQL provider update warning:', err);
       const msg = err?.message || 'Database Connection Error / Service Unavailable';
       if (isServiceUnavailableError(err)) {
         setIsDbAvailable(false);
@@ -3003,7 +3216,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return current;
     }
 
-    const availableList = providers.filter(p => p.isAvailable !== false);
+    const availableList = providers.filter(p => p.isAvailable !== false && p.isDispatchEligible !== false);
     const resolvedProv = (providerId ? providers.find(p => p.id === providerId) : undefined) ||
       (current?.providerId ? providers.find(p => p.id === current.providerId) : undefined) ||
       availableList[0];
@@ -3113,6 +3326,26 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [activeBooking, invalidateProviderVisitsCache]);
 
+  const verifyCheckoutOtpAndComplete = useCallback(async (otp: string, bookingId?: string) => {
+    const targetId = bookingId || activeBooking?.id;
+    if (!targetId) return { success: false, error: 'No active booking found' };
+    try {
+      const res = await api.verifyCheckoutOtpAndComplete(targetId, otp);
+      if (res?.success && res?.booking) {
+        setBookings(prev => prev.map(b => b.id === targetId ? res.booking : b));
+        invalidateProviderVisitsCache();
+        showToast('Visit Completed! 🎉', 'Check-Out OTP verified. Visit summary is ready.', 'success');
+      } else {
+        showToast('Invalid Check-Out OTP', res?.error || 'Could not verify Check-Out OTP.', 'error');
+      }
+      return res;
+    } catch (e: any) {
+      const msg = e?.message || 'Invalid Check-Out OTP';
+      showToast('Check-Out OTP Error', msg, 'error');
+      return { success: false, error: msg };
+    }
+  }, [activeBooking, showToast, invalidateProviderVisitsCache]);
+
   const completeBookingByProvider = useCallback(async (bookingId?: string) => {
     const targetId = bookingId || activeBooking?.id;
     if (!targetId) return null;
@@ -3181,7 +3414,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // Determine provider ID: strictly query available providers from DB
     let nextProvId = typeof forcedProviderId === 'string' ? forcedProviderId : forcedProviderId?.id;
     if (!nextProvId) {
-      const availableList = providers.filter(p => p.isAvailable !== false);
+      const availableList = providers.filter(p => p.isAvailable !== false && p.isDispatchEligible !== false);
       if (activeBooking.status === 'provider_cancelled') {
         const alt = availableList.find(p => p.id !== activeBooking.providerId) || availableList[0];
         nextProvId = alt?.id;
@@ -3263,13 +3496,28 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         patientId: patientUser?.id || undefined,
         mode,
       });
+      const list = Array.isArray(data)
+        ? data
+        : (Array.isArray((data as any)?.providers) ? (data as any).providers : []);
+      if (import.meta.env.DEV) {
+        console.debug('[Map2Medic] fetchEligibleProviders', {
+          serviceIds: sIds,
+          patientLat: resolvedLat,
+          patientLng: resolvedLng,
+          bookingId,
+          mode,
+          count: list.length,
+        });
+      }
       setIsDbAvailable(true);
       setDbError(null);
-      return Array.isArray(data) ? data : [];
+      return list;
     } catch (err: any) {
       const msg = err?.message || 'Database Connection Error / Service Unavailable';
-      setIsDbAvailable(false);
-      setDbError(msg);
+      if (isServiceUnavailableError(err)) {
+        setIsDbAvailable(false);
+        setDbError(msg);
+      }
       throw new Error(msg);
     }
   }, [cartItems, selectedAddress?.latitude, selectedAddress?.longitude, patientUser?.id, patientUser?.latitude, patientUser?.longitude]);
@@ -3405,13 +3653,17 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return await api.getProviderIncomingRequests(providerId);
     } catch (err) {
       console.warn('Failed to fetch incoming requests:', err);
+      if (isSessionAuthError(err)) {
+        handleSessionExpired('provider');
+        return [];
+      }
       if (isServiceUnavailableError(err)) {
         setIsDbAvailable(false);
         setDbError('Database Connection Error / Service Unavailable');
       }
     }
     return [];
-  }, []);
+  }, [handleSessionExpired]);
 
   return (
     <CareXContext.Provider
@@ -3490,6 +3742,8 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         markAllNotificationsRead,
         clearAllNotifications,
         isLoggedIn,
+        isAuthResolved,
+        authenticatedRole,
         setIsLoggedIn,
         logout,
         activeBooking,
@@ -3523,6 +3777,7 @@ export const CareXProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         startActiveBookingJourney,
         markActiveBookingArrived,
         verifyOtpAndStartService,
+        verifyCheckoutOtpAndComplete,
         updateBookingItemStatus,
         completeBookingByProvider,
         completeBookingByPatient,

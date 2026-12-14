@@ -144,7 +144,8 @@ async function handleGetEligibleProviders(req: Request, res: Response) {
         mode
       );
     });
-    return res.json(eligible);
+    const providersList = Array.isArray(eligible) ? eligible : [];
+    return res.json({ providers: providersList, count: providersList.length });
   } catch (err) {
     return sendDbUnavailable(res, err);
   }

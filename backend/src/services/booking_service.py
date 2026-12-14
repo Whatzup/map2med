@@ -733,6 +733,17 @@ async def update_booking_status(
                         "isCompletedByProvider": bool(booking_row.get("is_completed_by_provider")),
                     },
                 )
+        if (
+            booking_row
+            and str(booking_row.get("status") or "").lower() == "completed"
+            and vitals_dict is not None
+            and not admin_override
+        ):
+            raise BookingDispatchError(
+                409,
+                "Visit is already completed; clinical vitals are locked.",
+                {"bookingId": booking_id},
+            )
         execute_stmt(
             conn,
             """
@@ -1028,18 +1039,27 @@ async def provider_cancel_booking(booking_id: str, reason: Optional[str] = None)
 
 async def set_booking_enroute(booking_id: str, eta_minutes: int = 18) -> Dict[str, Any]:
     with mysql_pool.connection() as conn:
+        prev_row = query_one(conn, "SELECT status, provider_id FROM bookings WHERE id = %s LIMIT 1;", (booking_id,))
         execute_stmt(
             conn,
             "UPDATE bookings SET status = 'enroute', current_eta_minutes = %s WHERE id = %s;",
             (eta_minutes, booking_id),
         )
-        row = query_one(conn, "SELECT provider_id FROM bookings WHERE id = %s LIMIT 1;", (booking_id,))
-        if (row or {}).get("provider_id"):
+        if prev_row:
             execute_stmt(
                 conn,
-                "UPDATE provider_live_locations SET duty_status = 'dispatched', active_booking_id = %s WHERE provider_id = %s;",
-                (booking_id, row["provider_id"]),
+                """
+                INSERT INTO booking_status_history (booking_id, from_status, to_status, changed_by_user_id, changed_by_role, reason_notes, created_at)
+                VALUES (%s, %s, 'enroute', NULL, 'provider', 'Provider marked En Route', NOW());
+                """,
+                (booking_id, prev_row.get("status")),
             )
+            if prev_row.get("provider_id"):
+                execute_stmt(
+                    conn,
+                    "UPDATE provider_live_locations SET duty_status = 'dispatched', active_booking_id = %s WHERE provider_id = %s;",
+                    (booking_id, prev_row["provider_id"]),
+                )
     updated = (await get_single_booking(booking_id)) or {"id": booking_id, "status": "enroute", "currentEtaMinutes": eta_minutes}
     emit_realtime_event(
         "provider_enroute",
@@ -1055,11 +1075,30 @@ async def set_booking_enroute(booking_id: str, eta_minutes: int = 18) -> Dict[st
 async def set_booking_arrived(booking_id: str) -> Dict[str, Any]:
     fallback_otp = str(random.randint(1000, 9999))
     with mysql_pool.connection() as conn:
+        prev_row = query_one(conn, "SELECT status, start_service_otp FROM bookings WHERE id = %s LIMIT 1;", (booking_id,))
+        final_otp = (prev_row or {}).get("start_service_otp") or fallback_otp
         execute_stmt(
             conn,
-            "UPDATE bookings SET status = 'arrived', current_eta_minutes = 0, start_service_otp = COALESCE(NULLIF(start_service_otp, ''), %s) WHERE id = %s;",
-            (fallback_otp, booking_id),
+            "UPDATE bookings SET status = 'arrived', current_eta_minutes = 0, start_service_otp = %s WHERE id = %s;",
+            (final_otp, booking_id),
         )
+        if prev_row:
+            execute_stmt(
+                conn,
+                """
+                INSERT INTO booking_status_history (booking_id, from_status, to_status, changed_by_user_id, changed_by_role, reason_notes, created_at)
+                VALUES (%s, %s, 'arrived', NULL, 'provider', 'Provider arrived at patient home', NOW());
+                """,
+                (booking_id, prev_row.get("status")),
+            )
+            execute_stmt(
+                conn,
+                """
+                INSERT INTO booking_otp_logs (booking_id, otp_purpose, otp_code, is_verified, expires_at)
+                VALUES (%s, 'provider_arrival', %s, 0, DATE_ADD(NOW(), INTERVAL 2 HOUR));
+                """,
+                (booking_id, str(final_otp)),
+            )
     updated = (await get_single_booking(booking_id)) or {"id": booking_id, "status": "arrived"}
     emit_realtime_event(
         "provider_arrived",
@@ -1080,9 +1119,22 @@ async def verify_otp_and_start_service(booking_id: str, otp: str) -> Dict[str, A
             return {"success": False, "error": "Cannot start service: this booking has been cancelled by the patient."}
         expected_otp = row.get("start_service_otp")
         if expected_otp and str(expected_otp).strip() != str(otp).strip():
-            return {"success": False, "error": "Invalid 4-digit OTP. Please confirm the code with the patient."}
+            return {"success": False, "error": "Invalid 4-digit Check-In OTP. Please confirm the code with the patient."}
 
-        execute_stmt(conn, "UPDATE bookings SET status = 'in_progress', service_started_at = NOW() WHERE id = %s;", (booking_id,))
+        # Generate distinct Check-Out OTP (strictly !== start_service_otp)
+        checkout_otp = str(row.get("complete_service_otp") or "").strip()
+        if not checkout_otp or checkout_otp == str(expected_otp or otp).strip():
+            while True:
+                cand = str(random.randint(1000, 9999))
+                if cand != str(expected_otp or otp).strip():
+                    checkout_otp = cand
+                    break
+
+        execute_stmt(
+            conn,
+            "UPDATE bookings SET status = 'in_progress', service_started_at = COALESCE(service_started_at, NOW()), complete_service_otp = %s WHERE id = %s;",
+            (checkout_otp, booking_id),
+        )
         execute_stmt(
             conn,
             """
@@ -1090,6 +1142,14 @@ async def verify_otp_and_start_service(booking_id: str, otp: str) -> Dict[str, A
             VALUES (%s, 'start_service', %s, 1, NOW(), NOW());
             """,
             (booking_id, str(otp).strip()),
+        )
+        execute_stmt(
+            conn,
+            """
+            INSERT INTO booking_status_history (booking_id, from_status, to_status, changed_by_user_id, changed_by_role, reason_notes, created_at)
+            VALUES (%s, %s, 'in_progress', NULL, 'provider', 'Check-In OTP verified; treatment started', NOW());
+            """,
+            (booking_id, row.get("status")),
         )
         if row.get("provider_id"):
             execute_stmt(
@@ -1210,10 +1270,11 @@ def _confirm_booking_completion(
                 SET status = %s,
                     is_completed_by_provider = 1,
                     completed_by_provider_at = COALESCE(completed_by_provider_at, NOW()),
+                    service_ended_at = CASE WHEN %s = 'completed' THEN COALESCE(service_ended_at, NOW()) ELSE service_ended_at END,
                     medical_notes = COALESCE(%s, medical_notes)
                 WHERE id = %s;
                 """,
-                (next_status, notes, booking_id),
+                (next_status, next_status, notes, booking_id),
             )
         else:
             execute_stmt(
@@ -1223,10 +1284,11 @@ def _confirm_booking_completion(
                 SET status = %s,
                     is_completed_by_patient = 1,
                     completed_by_patient_at = COALESCE(completed_by_patient_at, NOW()),
+                    service_ended_at = CASE WHEN %s = 'completed' THEN COALESCE(service_ended_at, NOW()) ELSE service_ended_at END,
                     medical_notes = COALESCE(%s, medical_notes)
                 WHERE id = %s;
                 """,
-                (next_status, notes, booking_id),
+                (next_status, next_status, notes, booking_id),
             )
 
         prov_id = row.get("provider_id")
@@ -1334,6 +1396,122 @@ async def complete_booking_by_provider(booking_id: str, notes: Optional[str] = N
 
 async def complete_booking_by_patient(booking_id: str, notes: Optional[str] = None) -> Dict[str, Any]:
     return _confirm_booking_completion(booking_id, actor="patient", notes=notes)
+
+
+async def verify_checkout_otp_and_complete(booking_id: str, otp: str, notes: Optional[str] = None) -> Dict[str, Any]:
+    entered = str(otp or "").strip()
+    if not entered:
+        return {"success": False, "error": "4-digit Check-Out OTP is required to complete visit."}
+
+    with mysql_pool.transaction() as conn:
+        row = query_one(conn, "SELECT * FROM bookings WHERE id = %s FOR UPDATE;", (booking_id,))
+        if not row:
+            return {"success": False, "httpStatus": 404, "error": "Booking not found"}
+        current_status = str(row.get("status") or "").lower()
+        if current_status == "cancelled":
+            return {"success": False, "httpStatus": 409, "error": "Cannot complete a cancelled visit."}
+        if current_status == "completed":
+            return {"success": True, "booking": redact_and_enrich_booking(conn, map_booking_row(row))}
+
+        checkin_otp = str(row.get("start_service_otp") or "").strip()
+        expected_checkout_otp = str(row.get("complete_service_otp") or "").strip()
+        if checkin_otp and entered == checkin_otp:
+            return {
+                "success": False,
+                "httpStatus": 403,
+                "error": "Check-Out OTP must be distinct from the Check-In OTP. Please ask the patient for their Check-Out OTP.",
+            }
+        if expected_checkout_otp and entered != expected_checkout_otp:
+            return {
+                "success": False,
+                "httpStatus": 403,
+                "error": "Invalid Check-Out OTP. Please confirm the 4-digit Check-Out code with the patient.",
+            }
+
+        execute_stmt(
+            conn,
+            """
+            UPDATE bookings
+            SET status = 'completed',
+                is_completed_by_provider = 1,
+                completed_by_provider_at = COALESCE(completed_by_provider_at, NOW()),
+                is_completed_by_patient = 1,
+                completed_by_patient_at = COALESCE(completed_by_patient_at, NOW()),
+                service_ended_at = COALESCE(service_ended_at, NOW()),
+                medical_notes = COALESCE(%s, medical_notes)
+            WHERE id = %s;
+            """,
+            (notes, booking_id),
+        )
+        execute_stmt(
+            conn,
+            """
+            INSERT INTO booking_otp_logs (booking_id, otp_purpose, otp_code, is_verified, expires_at, verified_at)
+            VALUES (%s, 'complete_service', %s, 1, NOW(), NOW());
+            """,
+            (booking_id, entered),
+        )
+        execute_stmt(
+            conn,
+            """
+            INSERT INTO booking_status_history (booking_id, from_status, to_status, changed_by_user_id, changed_by_role, reason_notes, created_at)
+            VALUES (%s, %s, 'completed', NULL, 'provider', 'Check-Out OTP verified; visit completed', NOW());
+            """,
+            (booking_id, row.get("status")),
+        )
+
+        prov_id = row.get("provider_id")
+        pat_id = row.get("patient_id")
+        if prov_id:
+            execute_stmt(conn, "UPDATE providers SET is_available = 1 WHERE id = %s;", (prov_id,))
+            execute_stmt(
+                conn,
+                "UPDATE provider_live_locations SET active_booking_id = NULL, duty_status = CASE WHEN duty_status = 'offline' THEN 'offline' ELSE 'online_idle' END WHERE provider_id = %s;",
+                (prov_id,),
+            )
+        execute_stmt(
+            conn,
+            "UPDATE visit_dispatch_attempts SET outcome = 'timed_out', responded_at = COALESCE(responded_at, NOW()) WHERE visit_id = %s AND outcome = 'pending';",
+            (booking_id,),
+        )
+        execute_stmt(
+            conn,
+            "UPDATE booking_requests SET status = 'EXPIRED', responded_at = COALESCE(responded_at, NOW()) WHERE booking_id = %s AND status = 'PENDING';",
+            (booking_id,),
+        )
+        pat_uid = _resolve_notification_uid(conn, pat_id, "patient")
+        prov_uid = _resolve_notification_uid(conn, prov_id, "provider")
+        _insert_completion_notification(
+            conn,
+            pat_uid,
+            "Visit Completed",
+            f"Visit #{booking_id} is complete. Your Visit Summary & Vitals Receipt is ready.",
+            "visit_completed",
+        )
+        _insert_completion_notification(
+            conn,
+            prov_uid,
+            "Visit Completed",
+            f"Visit #{booking_id} verified with Check-Out OTP and closed.",
+            "visit_completed",
+        )
+        updated_row = query_one(conn, "SELECT * FROM bookings WHERE id = %s LIMIT 1;", (booking_id,))
+        result = (
+            redact_and_enrich_booking(conn, map_booking_row(updated_row))
+            if updated_row
+            else {"id": booking_id, "status": "completed"}
+        )
+
+    emit_realtime_event(
+        "booking_completed",
+        bookingId=booking_id,
+        actor="provider",
+        patientId=result.get("patientId") or pat_id,
+        providerId=result.get("providerId") or prov_id,
+        serviceEndedAt=result.get("serviceEndedAt"),
+        booking=result,
+    )
+    return {"success": True, "booking": result}
 
 
 def _get_gateway_secret() -> str:

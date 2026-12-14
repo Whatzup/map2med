@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { ApiError } from '../../api/client';
 import { useCareX } from '../../context/CareXContext';
 import { ServiceItem } from '../../types/carex';
-import { api } from '../../api/client';
 import { MediaThumb } from '../flow/MedicalIllustrations';
 import {
   AlertTriangle,
@@ -30,11 +30,24 @@ import {
 } from 'lucide-react';
 import { AppFeedbackModal } from '../modals/AppFeedbackModal';
 
+const normalizeSkillText = (val?: string | null): string => String(val || '').trim().toLowerCase();
+
+const doesBadgeMatchService = (badge: string, srv: ServiceItem): boolean => {
+  const b = normalizeSkillText(badge);
+  if (!b) return false;
+  const candidates = [srv.name, srv.laymanTitle, srv.title].map(normalizeSkillText).filter(Boolean);
+  return candidates.includes(b);
+};
+
 export const ProviderPortalView: React.FC = () => {
   const {
     providers,
     services,
+    categories,
     activeProviderId,
+    isLoggedIn,
+    isAuthResolved,
+    authenticatedRole,
     dbError,
     isLoadingDb,
     toggleProviderAvailability,
@@ -69,8 +82,14 @@ export const ProviderPortalView: React.FC = () => {
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isAppFeedbackOpen, setIsAppFeedbackOpen] = useState(false);
 
-  // Current logged in provider from MySQL
-  const currentProvider = providers.find((p) => p.id === activeProviderId) || providers[0] || null;
+  const isProviderSession = Boolean(
+    isLoggedIn && (authenticatedRole === 'provider' || authenticatedRole === 'admin')
+  );
+
+  // Current logged in provider from MySQL (strictly matched, never falls back to another clinician)
+  const currentProvider = isProviderSession
+    ? providers.find((p) => p.id === activeProviderId) || null
+    : null;
 
   // Edit provider form state
   const [editName, setEditName] = useState(currentProvider?.name || '');
@@ -83,6 +102,30 @@ export const ProviderPortalView: React.FC = () => {
   const [editAvatar, setEditAvatar] = useState(currentProvider?.avatar || '');
 
   const [isSavingProvider, setIsSavingProvider] = useState(false);
+  const [isTogglingDuty, setIsTogglingDuty] = useState(false);
+  const [togglingSkillId, setTogglingSkillId] = useState<string | null>(null);
+
+  const skillCategoryOptions = useMemo(() => {
+    if (categories && categories.length > 0) {
+      return categories.map((c) => ({
+        code: c.categoryCode,
+        title: c.consumerGroupTitle || c.name || c.title || c.categoryCode,
+        subTitle: c.subCategoryName || '',
+      }));
+    }
+    const seen = new Map<string, { code: string; title: string; subTitle: string }>();
+    for (const s of services) {
+      const code = s.categoryCode || s.category;
+      if (code && !seen.has(code)) {
+        seen.set(code, {
+          code,
+          title: s.consumerGroupTitle || code.replace(/_/g, ' '),
+          subTitle: s.subCategoryName || '',
+        });
+      }
+    }
+    return Array.from(seen.values());
+  }, [categories, services]);
 
   React.useEffect(() => {
     if (currentProvider && viewMode !== 'edit-profile') {
@@ -124,7 +167,7 @@ export const ProviderPortalView: React.FC = () => {
   }
 
   if (!currentProvider) {
-    if (isLoadingDb) {
+    if (!isAuthResolved || (isProviderSession && isLoadingDb)) {
       return (
         <div
           className="min-h-screen bg-[#f6f8f7] text-slate-800 py-4 px-3.5 sm:px-6 lg:px-8"
@@ -161,17 +204,30 @@ export const ProviderPortalView: React.FC = () => {
           <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto">
             <Stethoscope className="w-6 h-6" />
           </div>
-          <h2 className="text-base font-extrabold font-heading text-slate-900">No Healthcare Provider Active</h2>
+          <h2 className="text-base font-extrabold font-heading text-slate-900">
+            Provider Sign In Required
+          </h2>
           <p className="text-xs text-slate-500 leading-relaxed">
-            Please register or log in with a Clinician account to view your practitioner profile and manage certified skills.
+            {isLoggedIn && authenticatedRole === 'patient'
+              ? 'You are currently signed in as a Patient. Please sign in with a Care Provider account to manage On-Duty status, skills, and credentials.'
+              : 'Your clinician session is signed out or expired. Please log in to update On-Duty status, skills, and credentials.'}
           </p>
-          <button
-            type="button"
-            onClick={() => openAuthModal('provider', 'signup')}
-            className="w-full min-h-[44px] py-2.5 px-4 bg-[#084d3e] hover:bg-[#063f33] text-white font-bold rounded-xl text-xs shadow-2xs transition-all cursor-pointer active:scale-[0.98]"
-          >
-            Register as Care Provider
-          </button>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => openAuthModal('provider', 'login')}
+              className="w-full min-h-[44px] py-2.5 px-4 bg-[#084d3e] hover:bg-[#063f33] text-white font-bold rounded-xl text-xs shadow-2xs transition-all cursor-pointer active:scale-[0.98]"
+            >
+              Sign In as Care Provider
+            </button>
+            <button
+              type="button"
+              onClick={() => openAuthModal('provider', 'signup')}
+              className="w-full min-h-[44px] py-2.5 px-4 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-bold rounded-xl text-xs shadow-2xs transition-all cursor-pointer active:scale-[0.98]"
+            >
+              Register as Care Provider
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -241,35 +297,48 @@ export const ProviderPortalView: React.FC = () => {
       setViewMode('profile');
       showToast('Profile Saved', 'Your practitioner profile and photo have been updated in MySQL.', 'success');
     } catch (err: any) {
-      showToast('Save Failed', err.message || 'Error saving profile changes.', 'error');
+      if (!(err instanceof ApiError && err.status === 401)) {
+        showToast('Save Failed', err.message || 'Error saving profile changes.', 'error');
+      }
     } finally {
       setIsSavingProvider(false);
     }
   };
 
-  const handleToggleSkill = async (service: ServiceItem) => {
-    const isAlreadyAdded = activeBadges.some(
-      (b) => b.toLowerCase() === service.name.toLowerCase() || b.toLowerCase() === service.category.toLowerCase()
-    );
-
-    let updatedBadges: string[];
-    if (isAlreadyAdded) {
-      updatedBadges = activeBadges.filter(
-        (b) => b.toLowerCase() !== service.name.toLowerCase() && b.toLowerCase() !== service.category.toLowerCase()
-      );
-      showToast('Skill Detached', `"${service.name}" removed from active profile capabilities.`, 'info');
-    } else {
-      updatedBadges = [...activeBadges, service.name];
-      showToast('Skill Added', `"${service.name}" attached to certified capabilities!`, 'success');
+  const handleToggleOnDuty = async () => {
+    if (!currentProvider || isTogglingDuty) return;
+    setIsTogglingDuty(true);
+    try {
+      await toggleProviderAvailability(currentProvider.id);
+    } finally {
+      setIsTogglingDuty(false);
     }
+  };
 
+  const handleToggleSkill = async (service: ServiceItem) => {
+    if (!currentProvider || togglingSkillId) return;
+    const isAlreadyAdded = activeBadges.some((b) => doesBadgeMatchService(b, service));
+    const displayLabel = service.laymanTitle || service.name;
+    const storedValue = service.name || displayLabel;
+
+    const updatedBadges = isAlreadyAdded
+      ? activeBadges.filter((b) => !doesBadgeMatchService(b, service))
+      : Array.from(new Set([...activeBadges, storedValue]));
+
+    setTogglingSkillId(service.id);
     try {
       await updateProviderProfile(currentProvider.id, {
         badges: updatedBadges,
       });
-      api.updateProviderSkills(currentProvider.id, updatedBadges).catch(() => {});
+      if (isAlreadyAdded) {
+        showToast('Skill Detached', `"${displayLabel}" removed from active profile capabilities.`, 'info');
+      } else {
+        showToast('Skill Added', `"${displayLabel}" attached to certified capabilities!`, 'success');
+      }
     } catch (err) {
       console.warn('Error saving skills:', err);
+    } finally {
+      setTogglingSkillId(null);
     }
   };
 
@@ -375,13 +444,29 @@ export const ProviderPortalView: React.FC = () => {
 
                 {/* Primary Profile Actions */}
                 <div className="grid grid-cols-2 md:grid-cols-1 gap-2 self-stretch md:self-start shrink-0">
-                  <div className="flex items-center justify-between gap-3 bg-slate-50 px-3.5 py-2 rounded-xl border border-slate-200 min-h-[44px]">
-                    <span className="text-xs font-bold text-slate-700">On-Duty</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleProviderAvailability(currentProvider.id)}
-                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer ${
-                        currentProvider.isAvailable ? 'bg-[#084d3e]' : 'bg-slate-300'
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(currentProvider.isAvailable)}
+                    disabled={isTogglingDuty}
+                    onClick={handleToggleOnDuty}
+                    className={`flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl border min-h-[44px] transition-all cursor-pointer disabled:opacity-70 ${
+                      currentProvider.isAvailable
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900 shadow-2xs'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 text-xs font-bold">
+                      <span
+                        className={`w-2 h-2 rounded-full transition-colors ${
+                          currentProvider.isAvailable ? 'bg-emerald-500' : 'bg-slate-400'
+                        }`}
+                      />
+                      <span>{currentProvider.isAvailable ? 'On-Duty' : 'Off-Duty'}</span>
+                    </span>
+                    <span
+                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors shrink-0 ${
+                        currentProvider.isAvailable ? 'bg-emerald-500' : 'bg-slate-300'
                       }`}
                     >
                       <span
@@ -389,8 +474,8 @@ export const ProviderPortalView: React.FC = () => {
                           currentProvider.isAvailable ? 'translate-x-6' : 'translate-x-1'
                         }`}
                       />
-                    </button>
-                  </div>
+                    </span>
+                  </button>
 
                   <button
                     type="button"
@@ -475,15 +560,33 @@ export const ProviderPortalView: React.FC = () => {
 
                     {activeBadges.length > 0 ? (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {activeBadges.map((badge, idx) => (
-                          <div
-                            key={idx}
-                            className="px-3 py-2.5 rounded-xl text-xs font-bold bg-emerald-50/60 text-emerald-950 border border-emerald-200 shadow-2xs flex items-center justify-between gap-2"
-                          >
-                            <span className="truncate">{badge}</span>
-                            <Check className="w-4 h-4 text-emerald-700 shrink-0" />
-                          </div>
-                        ))}
+                        {activeBadges.map((badge, idx) => {
+                          const matchedSrv = services.find((s) => doesBadgeMatchService(badge, s));
+                          const primaryLabel = matchedSrv?.laymanTitle || badge;
+                          const secondaryLabel =
+                            matchedSrv?.name &&
+                            matchedSrv?.laymanTitle &&
+                            matchedSrv.name.toLowerCase() !== matchedSrv.laymanTitle.toLowerCase()
+                              ? matchedSrv.name
+                              : matchedSrv?.consumerGroupTitle || '';
+
+                          return (
+                            <div
+                              key={idx}
+                              className="px-3 py-2.5 rounded-xl text-xs font-bold bg-emerald-50/60 text-emerald-950 border border-emerald-200 shadow-2xs flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <span className="block truncate">{primaryLabel}</span>
+                                {secondaryLabel && (
+                                  <span className="block text-[10px] font-medium text-emerald-800/80 truncate">
+                                    {secondaryLabel}
+                                  </span>
+                                )}
+                              </div>
+                              <Check className="w-4 h-4 text-emerald-700 shrink-0" />
+                            </div>
+                          );
+                        })}
                       </div>
                     ) : (
                       <div className="p-5 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl bg-slate-50/50 space-y-1.5">
@@ -843,13 +946,13 @@ export const ProviderPortalView: React.FC = () => {
                   onChange={(e) => setSkillCategoryFilter(e.target.value)}
                   className="w-full sm:w-auto min-h-[44px] py-2 px-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 font-medium focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
                 >
-                  <option value="all">All Categories</option>
-                  <option value="basic_nursing">Basic Nursing Care</option>
-                  <option value="clinical_procedures">Clinical Procedures</option>
-                  <option value="post_hospital_recovery">Post-OP Recovery</option>
-                  <option value="elderly_care">Elderly Care</option>
-                  <option value="rehab_support">Rehab &amp; Physio</option>
-                  <option value="diagnostic_assistance">Diagnostics &amp; Labs</option>
+                  <option value="all">All Categories ({services.length})</option>
+                  {skillCategoryOptions.map((cat) => (
+                    <option key={cat.code} value={cat.code}>
+                      {cat.title}
+                      {cat.subTitle ? ` — ${cat.subTitle}` : ''}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -857,16 +960,28 @@ export const ProviderPortalView: React.FC = () => {
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
                 {services
                   .filter((srv) => {
-                    const matchCat = skillCategoryFilter === 'all' || srv.category === skillCategoryFilter;
+                    const srvCatCode = srv.categoryCode || srv.category;
+                    const matchCat = skillCategoryFilter === 'all' || srvCatCode === skillCategoryFilter;
                     const query = skillSearchQuery.toLowerCase().trim();
                     const matchQuery =
-                      !query || srv.name.toLowerCase().includes(query) || srv.description.toLowerCase().includes(query);
+                      !query ||
+                      srv.name.toLowerCase().includes(query) ||
+                      (srv.laymanTitle && srv.laymanTitle.toLowerCase().includes(query)) ||
+                      (srv.laymanSubtitle && srv.laymanSubtitle.toLowerCase().includes(query)) ||
+                      (srv.consumerGroupTitle && srv.consumerGroupTitle.toLowerCase().includes(query)) ||
+                      (srv.subCategoryName && srv.subCategoryName.toLowerCase().includes(query)) ||
+                      (srv.searchSynonyms && srv.searchSynonyms.toLowerCase().includes(query)) ||
+                      srv.description.toLowerCase().includes(query);
                     return matchCat && matchQuery;
                   })
                   .map((srv) => {
-                    const isMapped = activeBadges.some(
-                      (b) => b.toLowerCase() === srv.name.toLowerCase() || b.toLowerCase() === srv.category.toLowerCase()
-                    );
+                    const isMapped = activeBadges.some((b) => doesBadgeMatchService(b, srv));
+                    const displayTitle = srv.laymanTitle || srv.name;
+                    const showClinicalName =
+                      srv.name && srv.laymanTitle && srv.name.toLowerCase() !== srv.laymanTitle.toLowerCase();
+                    const categoryLabel =
+                      srv.consumerGroupTitle || srv.subCategoryName || srv.category.replace(/_/g, ' ');
+                    const isBusy = togglingSkillId === srv.id;
 
                     return (
                       <div
@@ -878,15 +993,20 @@ export const ProviderPortalView: React.FC = () => {
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between gap-1.5">
                             <span className="text-[9.5px] font-bold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 truncate">
-                              {srv.category.replace(/_/g, ' ')}
+                              {categoryLabel}
                             </span>
                             {isMapped && (
                               <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                             )}
                           </div>
 
-                          <h4 className="text-xs font-extrabold text-slate-900 line-clamp-2">{srv.name}</h4>
-                          <p className="text-[11px] text-slate-500 leading-snug line-clamp-2">{srv.description}</p>
+                          <h4 className="text-xs font-extrabold text-slate-900 line-clamp-2">{displayTitle}</h4>
+                          {showClinicalName && (
+                            <p className="text-[10.5px] font-semibold text-emerald-800 line-clamp-1">{srv.name}</p>
+                          )}
+                          <p className="text-[11px] text-slate-500 leading-snug line-clamp-2">
+                            {srv.laymanSubtitle || srv.description}
+                          </p>
 
                           <div className="text-[10.5px] text-slate-500 font-semibold pt-0.5 font-mono-num">
                             {srv.duration} · ₹{srv.price}
@@ -895,14 +1015,20 @@ export const ProviderPortalView: React.FC = () => {
 
                         <button
                           type="button"
+                          disabled={isBusy}
                           onClick={() => handleToggleSkill(srv)}
-                          className={`w-full min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs active:scale-[0.97] ${
+                          className={`w-full min-h-[40px] py-2 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer shadow-2xs active:scale-[0.97] disabled:opacity-60 ${
                             isMapped
                               ? 'bg-rose-50/80 hover:bg-rose-100 text-rose-700 border border-rose-300'
                               : 'bg-[#084d3e] hover:bg-[#063f33] text-white'
                           }`}
                         >
-                          {isMapped ? (
+                          {isBusy ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              <span>Saving...</span>
+                            </>
+                          ) : isMapped ? (
                             <>
                               <Trash2 className="w-3.5 h-3.5" />
                               <span>Remove</span>

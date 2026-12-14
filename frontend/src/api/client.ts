@@ -75,6 +75,7 @@ async function requestJson<T>(
   const isFormData = typeof FormData !== 'undefined' && rest.body instanceof FormData;
   const mergedHeaders: Record<string, string> = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+    'X-Requested-With': 'XMLHttpRequest',
     ...((headers as Record<string, string>) || {}),
   };
 
@@ -170,7 +171,7 @@ export const api = {
     }),
 
   getMe: () =>
-    requestJson<{ success: boolean; user: Record<string, any> }>('/auth/me', {
+    requestJson<{ success: boolean; user: Record<string, any>; token?: string }>('/auth/me', {
       noCache: true,
     }),
 
@@ -390,7 +391,7 @@ export const api = {
     if (typeof params?.patientLng === 'number') qs.set('patientLng', String(params.patientLng));
     if (params?.patientId) qs.set('patientId', params.patientId);
     const query = qs.toString();
-    return requestJson<any[]>(`/v1/specialists${query ? `?${query}` : ''}`, { noCache: true });
+    return requestJson<any[] | { providers: any[]; count?: number }>(`/v1/specialists${query ? `?${query}` : ''}`, { noCache: true });
   },
 
   getEligibleProviders: (params: {
@@ -410,7 +411,7 @@ export const api = {
     if (typeof params.patientLng === 'number') qs.set('patientLng', String(params.patientLng));
     if (params.bookingId) qs.set('bookingId', params.bookingId);
     if (params.patientId) qs.set('patientId', params.patientId);
-    return requestJson<any[]>(`/providers/eligible?${qs.toString()}`, { noCache: true });
+    return requestJson<any[] | { providers: any[]; count?: number }>(`/providers/eligible?${qs.toString()}`, { noCache: true });
   },
 
   toggleProviderAvailability: (providerId: string, isAvailable: boolean) =>
@@ -522,6 +523,12 @@ export const api = {
         body: JSON.stringify({ status }),
       }
     ),
+
+  verifyCheckoutOtpAndComplete: (bookingId: string, otp: string, notes?: string) =>
+    requestJson<any>(`/bookings/${encodeURIComponent(bookingId)}/verify-checkout-otp`, {
+      method: 'POST',
+      body: JSON.stringify({ otp, notes }),
+    }),
 
   completeBookingByProvider: (bookingId: string) =>
     requestJson<Booking>(`/bookings/${encodeURIComponent(bookingId)}/complete-provider`, {

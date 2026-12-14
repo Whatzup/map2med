@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { ApiError, isServiceUnavailableError } from '../../api/client';
 import { useCareX } from '../../context/CareXContext';
 import { Booking } from '../../types/carex';
 import { VisitDetailsModal } from '../modals/VisitDetailsModal';
@@ -17,6 +18,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Stethoscope,
   Timer,
   Truck,
   X,
@@ -28,14 +30,20 @@ export const ProviderVisitsView: React.FC = () => {
     providers,
     bookings,
     activeProviderId,
+    isLoggedIn,
+    isAuthResolved,
+    authenticatedRole,
+    isLoadingDb,
     dbError,
     refreshData,
+    openAuthModal,
     fetchProviderVisits,
     getCachedProviderVisits,
     invalidateProviderVisitsCache,
     fetchVisitDetail,
     updateBookingStatus,
     verifyOtpAndStartService,
+    verifyCheckoutOtpAndComplete,
     completeBookingByProvider,
     startActiveBookingJourney,
     markActiveBookingArrived,
@@ -46,7 +54,12 @@ export const ProviderVisitsView: React.FC = () => {
     showToast,
   } = useCareX();
 
-  const currentProvider = providers.find((p) => p.id === activeProviderId) || providers[0] || null;
+  const isProviderSession = Boolean(
+    isLoggedIn && (authenticatedRole === 'provider' || authenticatedRole === 'admin')
+  );
+  const currentProvider = isProviderSession
+    ? providers.find((p) => p.id === activeProviderId) || null
+    : null;
 
   const [visitFilterTab, setVisitFilterTab] = useState<'active' | 'completed' | 'cancelled'>('active');
   const [visitSearchQuery, setVisitSearchQuery] = useState('');
@@ -65,6 +78,7 @@ export const ProviderVisitsView: React.FC = () => {
   const [isLoadingVisits, setIsLoadingVisits] = useState<boolean>(() => !initialCached);
   const [isRefreshingBg, setIsRefreshingBg] = useState<boolean>(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [authErrorNotice, setAuthErrorNotice] = useState<boolean>(false);
 
   const [selectedBookingForDetail, setSelectedBookingForDetail] = useState<Booking | null>(null);
   const [isLoadingDetail, setIsLoadingDetail] = useState<boolean>(false);
@@ -73,12 +87,41 @@ export const ProviderVisitsView: React.FC = () => {
   const [enteredOtp, setEnteredOtp] = useState('');
   const [otpError, setOtpError] = useState('');
 
+  const [checkoutOtpModalBooking, setCheckoutOtpModalBooking] = useState<Booking | null>(null);
+  const [enteredCheckoutOtp, setEnteredCheckoutOtp] = useState('');
+  const [checkoutOtpError, setCheckoutOtpError] = useState('');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
   const [incomingRequests, setIncomingRequests] = useState<any[]>([]);
   const [isRespondingRequest, setIsRespondingRequest] = useState(false);
 
+  const hasActiveTimedVisit = visits.some((v) => {
+    const st = (v.status || '').toLowerCase();
+    return Boolean(v.serviceStartedAt) && (st === 'in_progress' || st === 'service_started' || st === 'awaiting_completion_confirmation');
+  });
+
+  useEffect(() => {
+    if (!hasActiveTimedVisit) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasActiveTimedVisit]);
+
+  const formatDurationHms = (startedAt?: string | null, endedAt?: string | null) => {
+    if (!startedAt) return null;
+    const startMs = Date.parse(startedAt);
+    if (Number.isNaN(startMs)) return null;
+    const endMs = endedAt ? Date.parse(endedAt) : nowMs;
+    const totalSec = Math.max(0, Math.floor(((Number.isNaN(endMs) ? nowMs : endMs) - startMs) / 1000));
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
   const loadVisits = useCallback(
     async (silent: boolean = false) => {
-      if (!currentProvider?.id) {
+      if (!isAuthResolved || !currentProvider?.id) {
         setIsLoadingVisits(false);
         return;
       }
@@ -93,21 +136,32 @@ export const ProviderVisitsView: React.FC = () => {
         setCounts(res.counts);
         setTotalEarningsMonth(res.totalEarningsMonth);
         setFetchError(null);
+        setAuthErrorNotice(false);
       } catch (err: any) {
-        setFetchError(err?.message || 'Database Connection Error / Service Unavailable');
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          setFetchError(null);
+          setAuthErrorNotice(true);
+        } else if (isServiceUnavailableError(err)) {
+          setFetchError(err?.message || 'Database Connection Error / Service Unavailable');
+        } else {
+          setFetchError(null);
+          showToast('Visits Load Notice', err?.message || 'Unable to load visits.', 'warning');
+        }
       } finally {
         setIsLoadingVisits(false);
         setIsRefreshingBg(false);
       }
     },
-    [currentProvider?.id, visitFilterTab, visitSearchQuery, fetchProviderVisits]
+    [isAuthResolved, currentProvider?.id, visitFilterTab, visitSearchQuery, fetchProviderVisits, showToast]
   );
 
   useEffect(() => {
+    if (!isAuthResolved) return;
     if (!currentProvider?.id) {
       setIsLoadingVisits(false);
       return;
     }
+    setAuthErrorNotice(false);
     const cached = getCachedProviderVisits(currentProvider.id, visitFilterTab, visitSearchQuery);
     if (cached) {
       setVisits(cached.visits);
@@ -118,7 +172,7 @@ export const ProviderVisitsView: React.FC = () => {
     } else {
       loadVisits(false);
     }
-  }, [currentProvider?.id, visitFilterTab, visitSearchQuery, getCachedProviderVisits, loadVisits]);
+  }, [isAuthResolved, currentProvider?.id, visitFilterTab, visitSearchQuery, getCachedProviderVisits, loadVisits]);
 
   const providerBookingsSig = useMemo(() => {
     if (!currentProvider?.id) return '';
@@ -133,27 +187,27 @@ export const ProviderVisitsView: React.FC = () => {
   useEffect(() => {
     if (prevBookingsSigRef.current !== providerBookingsSig) {
       prevBookingsSigRef.current = providerBookingsSig;
-      if (currentProvider?.id) {
+      if (isAuthResolved && currentProvider?.id) {
         invalidateProviderVisitsCache(currentProvider.id);
         loadVisits(true);
       }
     }
-  }, [providerBookingsSig, currentProvider?.id, invalidateProviderVisitsCache, loadVisits]);
+  }, [providerBookingsSig, isAuthResolved, currentProvider?.id, invalidateProviderVisitsCache, loadVisits]);
 
   const wasWsConnectedRef = useRef<boolean>(isRealtimeConnected);
 
   const checkIncoming = useCallback(async () => {
-    if (!currentProvider?.id) return;
+    if (!isAuthResolved || !currentProvider?.id) return;
     try {
       const reqs = await fetchIncomingRequestsForProvider(currentProvider.id);
       setIncomingRequests(Array.isArray(reqs) ? reqs : []);
     } catch {
       // Keep current offers untouched if snapshot fetch fails transiently
     }
-  }, [currentProvider?.id, fetchIncomingRequestsForProvider]);
+  }, [isAuthResolved, currentProvider?.id, fetchIncomingRequestsForProvider]);
 
   useEffect(() => {
-    if (!currentProvider?.id) return;
+    if (!isAuthResolved || !currentProvider?.id) return;
     checkIncoming();
 
     const countdownInterval = setInterval(() => {
@@ -167,7 +221,7 @@ export const ProviderVisitsView: React.FC = () => {
     return () => {
       clearInterval(countdownInterval);
     };
-  }, [currentProvider?.id, checkIncoming]);
+  }, [isAuthResolved, currentProvider?.id, checkIncoming]);
 
   useEffect(() => {
     const reconnected = !wasWsConnectedRef.current && isRealtimeConnected;
@@ -336,7 +390,7 @@ export const ProviderVisitsView: React.FC = () => {
     );
   }
 
-  if (!currentProvider) {
+  if (!isAuthResolved || (isProviderSession && isLoadingDb && !currentProvider)) {
     return (
       <div className="min-h-screen bg-[#f6f8f7] text-slate-800 py-14 px-4 flex flex-col items-center justify-center text-center">
         <div className="p-6 rounded-2xl bg-white border border-slate-200/80 text-slate-900 max-w-md shadow-2xs space-y-4">
@@ -347,6 +401,42 @@ export const ProviderVisitsView: React.FC = () => {
           <p className="text-xs text-slate-500 leading-relaxed">
             Synchronizing your practitioner profile and visit queue with MySQL.
           </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentProvider || authErrorNotice) {
+    return (
+      <div className="min-h-screen bg-[#f6f8f7] text-slate-800 py-16 px-4 flex flex-col items-center justify-center text-center">
+        <div className="p-6 rounded-2xl bg-white border border-slate-200/80 text-slate-900 max-w-md shadow-2xs space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto">
+            <Stethoscope className="w-6 h-6" />
+          </div>
+          <h2 className="text-base font-extrabold font-heading text-slate-900">
+            Provider Sign In Required
+          </h2>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            {isLoggedIn && authenticatedRole === 'patient'
+              ? 'You are currently signed in as a Patient. Please sign in with a Care Provider account to view assigned visits and dispatch offers.'
+              : 'Your clinician session is signed out or expired. Please sign in to load your live visits and dispatch queue.'}
+          </p>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => openAuthModal('provider', 'login')}
+              className="w-full min-h-[44px] py-2.5 px-4 bg-[#084d3e] hover:bg-[#063f33] text-white font-bold rounded-xl text-xs shadow-2xs transition-all cursor-pointer active:scale-[0.98]"
+            >
+              Sign In as Care Provider
+            </button>
+            <button
+              type="button"
+              onClick={() => openAuthModal('provider', 'signup')}
+              className="w-full min-h-[44px] py-2.5 px-4 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-bold rounded-xl text-xs shadow-2xs transition-all cursor-pointer active:scale-[0.98]"
+            >
+              Register as Care Provider
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -715,6 +805,27 @@ export const ProviderVisitsView: React.FC = () => {
                       </div>
                     )}
 
+                    {(statusLower === 'in_progress' ||
+                      statusLower === 'service_started' ||
+                      statusLower === 'awaiting_completion_confirmation' ||
+                      statusLower === 'completed') &&
+                      job.serviceStartedAt && (
+                        <div className="px-3 py-1.5 rounded-xl bg-teal-50 border border-teal-200 text-teal-900 text-xs font-bold flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5">
+                            <Clock className="w-3.5 h-3.5 text-teal-700" />
+                            <span>{statusLower === 'completed' ? 'Visit Duration' : 'Treatment Timer'}</span>
+                          </span>
+                          <span className="font-mono-num tracking-wider text-teal-950">
+                            {formatDurationHms(
+                              job.serviceStartedAt,
+                              statusLower === 'completed'
+                                ? (job.serviceEndedAt || job.completedByProviderAt || job.completedByPatientAt)
+                                : null
+                            )}
+                          </span>
+                        </div>
+                      )}
+
                     {job?.vitalsRecorded &&
                       (job.vitalsRecorded.bloodPressure ||
                         job.vitalsRecorded.pulseRate ||
@@ -923,10 +1034,11 @@ export const ProviderVisitsView: React.FC = () => {
                               </button>
                               <button
                                 type="button"
-                                onClick={async (e) => {
+                                onClick={(e) => {
                                   e.stopPropagation();
-                                  await completeBookingByProvider(job.id);
-                                  await loadVisits(true);
+                                  setCheckoutOtpModalBooking(job);
+                                  setEnteredCheckoutOtp('');
+                                  setCheckoutOtpError('');
                                 }}
                                 className="min-h-[40px] px-4 py-2 bg-[#084d3e] hover:bg-[#063f33] text-white rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
                               >
@@ -1038,6 +1150,91 @@ export const ProviderVisitsView: React.FC = () => {
                   className="min-h-[44px] py-2.5 bg-[#084d3e] hover:bg-[#063f33] text-white font-bold rounded-xl text-xs shadow-md cursor-pointer"
                 >
                   Verify &amp; Unlock
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {checkoutOtpModalBooking && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+          onClick={() => setCheckoutOtpModalBooking(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-sm w-full border border-slate-200 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#084d3e] text-white px-5 py-4 flex items-center justify-between">
+              <div>
+                <h4 className="font-bold text-sm">Check-Out OTP Verification</h4>
+                <p className="text-[11px] text-emerald-100">Booking #{checkoutOtpModalBooking.id}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutOtpModalBooking(null)}
+                className="p-1.5 rounded-lg hover:bg-white/10 text-white cursor-pointer"
+                aria-label="Close modal"
+              >
+                <XCircle className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <div className="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto border border-emerald-200">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <p className="text-xs text-slate-500 text-center">
+                Ask patient <strong className="text-slate-800">{checkoutOtpModalBooking.patientName}</strong> for their
+                4-digit <strong>Check-Out OTP</strong> to verify completion and close the visit.
+              </p>
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  maxLength={4}
+                  value={enteredCheckoutOtp}
+                  onChange={(e) => {
+                    setEnteredCheckoutOtp(e.target.value);
+                    setCheckoutOtpError('');
+                  }}
+                  placeholder="e.g. 4921"
+                  className="w-full text-center font-mono-num text-2xl font-black tracking-widest py-3 bg-slate-50 border border-emerald-400 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-600"
+                />
+                {checkoutOtpError && <p className="text-xs text-rose-600 font-bold text-center">{checkoutOtpError}</p>}
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCheckoutOtpModalBooking(null);
+                    setEnteredCheckoutOtp('');
+                    setCheckoutOtpError('');
+                  }}
+                  className="min-h-[44px] py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!enteredCheckoutOtp.trim()) {
+                      setCheckoutOtpError('Please enter the 4-digit Check-Out OTP.');
+                      return;
+                    }
+                    const res = await verifyCheckoutOtpAndComplete(enteredCheckoutOtp, checkoutOtpModalBooking.id);
+                    if (res?.success) {
+                      setCheckoutOtpModalBooking(null);
+                      setEnteredCheckoutOtp('');
+                      setCheckoutOtpError('');
+                      await refreshData();
+                      await loadVisits(true);
+                    } else {
+                      setCheckoutOtpError(res?.error || 'Invalid Check-Out OTP code.');
+                    }
+                  }}
+                  className="min-h-[44px] py-2.5 bg-[#084d3e] hover:bg-[#063f33] text-white font-bold rounded-xl text-xs shadow-md cursor-pointer"
+                >
+                  Verify &amp; Close Visit
                 </button>
               </div>
             </div>

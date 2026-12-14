@@ -24,9 +24,10 @@ import {
   isWhatsAppOtpEnabled,
 } from '../../lib/firebase';
 import { useCareX } from '../../context/CareXContext';
+import { UserRole } from '../../types/carex';
 
 interface AuthScreenProps {
-  onLoginSuccess: () => void;
+  onLoginSuccess: (role?: UserRole) => void;
   onGoToRoleSelection: () => void;
 }
 
@@ -84,7 +85,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setAuthError(res.error || 'Invalid credentials.');
         return;
       }
-      onLoginSuccess();
+      onLoginSuccess(res.role);
     } catch (err: any) {
       setAuthError(err?.message || 'Sign-in failed.');
     } finally {
@@ -166,7 +167,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           setAuthError(res.error || 'Phone verification exchange failed.');
           return;
         }
-        onLoginSuccess();
+        onLoginSuccess(res.role);
         return;
       }
 
@@ -261,7 +262,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setAuthError(exchanged.error || 'Social sign-in could not be verified.');
         return;
       }
-      onLoginSuccess();
+      onLoginSuccess(exchanged.role);
     } catch (err: any) {
       setAuthError(err?.message || 'Social sign-in was cancelled or failed.');
     } finally {

@@ -36,24 +36,18 @@ OTP_VISIBLE_STATUSES = {
     "arriving",
 }
 
+CHECKOUT_OTP_VISIBLE_STATUSES = {
+    "in_progress",
+    "service_started",
+    "awaiting_completion_confirmation",
+}
+
 PROVIDER_EXCLUSIVITY_SQL = f"""
   p.is_available = 1
   AND u.role = 'provider'
   AND COALESCE(u.account_status, 'active') = 'active'
   AND COALESCE(p.verification_status, 'pending_review') = 'approved'
   AND (p.license_expires_at IS NULL OR p.license_expires_at >= CURDATE())
-  AND (
-    EXISTS (
-      SELECT 1 FROM provider_skills ps_ver
-      WHERE ps_ver.provider_id = p.id
-        AND ps_ver.is_verified = 1
-    )
-    OR EXISTS (
-      SELECT 1 FROM provider_documents pd_ver
-      WHERE pd_ver.provider_id = p.id
-        AND pd_ver.status = 'verified'
-    )
-  )
   AND NOT EXISTS (
     SELECT 1 FROM provider_documents pd_rej
     WHERE pd_rej.provider_id = p.id
@@ -139,6 +133,8 @@ def map_booking_row(b: Dict[str, Any]) -> Dict[str, Any]:
     status_lower = str(b.get("status") or "").lower()
     raw_otp = str(b.get("start_service_otp") or "").strip() or None
     visible_otp = raw_otp if status_lower in OTP_VISIBLE_STATUSES else None
+    raw_checkout_otp = str(b.get("complete_service_otp") or "").strip() or None
+    visible_checkout_otp = raw_checkout_otp if status_lower in CHECKOUT_OTP_VISIBLE_STATUSES else None
     return {
         "id": b.get("id"),
         "patientId": b.get("patient_id"),
@@ -167,10 +163,12 @@ def map_booking_row(b: Dict[str, Any]) -> Dict[str, Any]:
         "careDuration": b.get("care_duration") or "",
         "assignmentMode": str(b.get("assignment_mode") or "AUTO").upper(),
         "startServiceOtp": visible_otp,
+        "completeServiceOtp": visible_checkout_otp,
         "otpCode": visible_otp,
         "start_otp": visible_otp,
         "visit_otp": visible_otp,
         "serviceStartedAt": _safe_iso(b.get("service_started_at")),
+        "serviceEndedAt": _safe_iso(b.get("service_ended_at")),
         "cancelledBy": b.get("cancelled_by"),
         "cancelledAt": _safe_iso(b.get("cancelled_at")),
         "cancelReason": b.get("cancel_reason"),
@@ -780,10 +778,11 @@ def query_eligible_providers_in_db(
     all_skill_rows = query_all(
         conn,
         f"""
-        SELECT ps.provider_id, ps.skill_id, ps.proficiency_level, cs.skill_name
+        SELECT ps.provider_id, ps.skill_id, ps.proficiency_level, ps.is_verified, cs.skill_name
         FROM provider_skills ps
         JOIN clinical_skills cs ON ps.skill_id = cs.id
-        WHERE ps.provider_id IN ({cand_ph}) AND ps.is_verified = 1;
+        WHERE ps.provider_id IN ({cand_ph})
+        ORDER BY ps.is_verified DESC;
         """,
         candidate_ids,
     )
@@ -873,12 +872,17 @@ def query_eligible_providers_in_db(
         if not prioritized_skills:
             prioritized_skills = badges_by_provider.get(pid, [])
 
-        if (
+        has_valid_patient_coords = (
             patient_lat is not None
             and patient_lng is not None
-            and prov.get("latitude") is not None
+            and not (abs(float(patient_lat)) < 0.0001 and abs(float(patient_lng)) < 0.0001)
+        )
+        has_valid_prov_coords = (
+            prov.get("latitude") is not None
             and prov.get("longitude") is not None
-        ):
+            and not (abs(float(prov["latitude"])) < 0.0001 and abs(float(prov["longitude"])) < 0.0001)
+        )
+        if has_valid_patient_coords and has_valid_prov_coords:
             distance_km: Optional[float] = calculate_haversine_distance(
                 float(patient_lat), float(patient_lng), float(prov["latitude"]), float(prov["longitude"])
             )

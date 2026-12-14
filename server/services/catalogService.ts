@@ -230,7 +230,7 @@ export async function getAllProviders(availableOnly = false): Promise<Record<str
     const rows = await queryAll(
       conn,
       `SELECT p.id, p.user_id, p.title, p.avatar, p.experience_years, p.distance_km,
-              p.eta_minutes, p.is_available, p.current_location_name, p.hourly_rate,
+              p.eta_minutes, p.is_available, p.verification_status, p.current_location_name, p.hourly_rate,
               p.bio, p.date_of_birth,
               loc.latitude AS live_lat, loc.longitude AS live_lng,
               u.name, u.phone, u.email,
@@ -369,7 +369,9 @@ export async function getAllProviders(availableOnly = false): Promise<Record<str
         experienceYears: Number.parseInt(String(p.experience_years || 0), 10) || 0,
         phone: p.phone || '',
         email: p.email || '',
-        isAvailable: Boolean(p.effective_available),
+        isAvailable: availableOnly ? Boolean(p.effective_available) : Boolean(p.is_available),
+        isDispatchEligible: Boolean(p.effective_available),
+        verificationStatus: p.verification_status || 'pending_review',
         avatar: p.avatar || '',
         vehicle: p.vehicle ?? null,
         plateNumber: p.plate_number ?? null,
@@ -399,21 +401,34 @@ export async function toggleProviderAvailability(
   providerId: string,
   isAvailable: boolean
 ): Promise<Record<string, any>> {
-  await withConnection(async (conn) => {
+  return withConnection(async (conn) => {
+    const provRow = await queryOne(
+      conn,
+      'SELECT id FROM providers WHERE id = ? OR user_id = ? LIMIT 1;',
+      [providerId, providerId]
+    );
+    const resolvedId = provRow?.id ? String(provRow.id) : providerId;
+
     await executeStmt(conn, 'UPDATE providers SET is_available = ? WHERE id = ?;', [
       isAvailable ? 1 : 0,
-      providerId,
+      resolvedId,
     ]);
     await executeStmt(
       conn,
       `UPDATE provider_live_locations
        SET duty_status = ?
        WHERE provider_id = ?
-         AND duty_status IN ('offline', 'online_idle');`,
-      [isAvailable ? 'online_idle' : 'offline', providerId]
+         AND (duty_status IS NULL OR duty_status IN ('offline', 'online_idle'));`,
+      [isAvailable ? 'online_idle' : 'offline', resolvedId]
     );
+    const updatedRow = await queryOne(
+      conn,
+      'SELECT is_available FROM providers WHERE id = ? LIMIT 1;',
+      [resolvedId]
+    );
+    const persisted = updatedRow ? Boolean(updatedRow.is_available) : isAvailable;
+    return { id: resolvedId, isAvailable: persisted };
   });
-  return { id: providerId, isAvailable };
 }
 
 export async function cleanOperationalDatabase(): Promise<Record<string, any>> {
@@ -485,12 +500,15 @@ export async function updateProviderProfile(
   providerId: string,
   payload: Record<string, any>
 ): Promise<Record<string, any>> {
-  await withConnection(async (conn) => {
+  let resolvedProvId = providerId;
+  await withTransaction(async (conn) => {
     const provRow = await queryOne(
       conn,
-      'SELECT user_id FROM providers WHERE id = ? LIMIT 1;',
-      [providerId]
+      'SELECT id, user_id, verification_status FROM providers WHERE id = ? OR user_id = ? LIMIT 1;',
+      [providerId, providerId]
     );
+    resolvedProvId = provRow?.id ? String(provRow.id) : providerId;
+
     await executeStmt(
       conn,
       `UPDATE providers
@@ -506,7 +524,7 @@ export async function updateProviderProfile(
         payload.hourlyRate ?? null,
         payload.currentLocationName ?? null,
         payload.avatar ?? null,
-        providerId,
+        resolvedProvId,
       ]
     );
 
@@ -523,20 +541,78 @@ export async function updateProviderProfile(
     }
 
     if (Array.isArray(payload.badges)) {
-      await executeStmt(conn, 'DELETE FROM provider_badges WHERE provider_id = ?;', [providerId]);
+      const seenLower = new Set<string>();
+      const uniqueBadges: string[] = [];
       for (const bname of payload.badges) {
         const clean = String(bname || '').trim();
-        if (clean) {
+        const key = clean.toLowerCase();
+        if (clean && !seenLower.has(key)) {
+          seenLower.add(key);
+          uniqueBadges.push(clean);
+        }
+      }
+
+      await executeStmt(conn, 'DELETE FROM provider_badges WHERE provider_id = ?;', [resolvedProvId]);
+      for (const clean of uniqueBadges) {
+        await executeStmt(
+          conn,
+          'INSERT IGNORE INTO provider_badges (provider_id, badge_name) VALUES (?, ?);',
+          [resolvedProvId, clean]
+        );
+      }
+
+      const [clinicalSkillRows, serviceSkillRows] = await Promise.all([
+        queryAll(conn, 'SELECT id, skill_name FROM clinical_skills;'),
+        queryAll(
+          conn,
+          `SELECT srs.skill_id, sp.name, sp.layman_title
+           FROM service_required_skills srs
+           JOIN service_pricing sp ON srs.service_id = sp.id;`
+        ),
+      ]);
+
+      const matchedSkillIds = new Set<string>();
+      for (const cs of clinicalSkillRows) {
+        const sname = String(cs.skill_name || '').trim().toLowerCase();
+        if (sname && seenLower.has(sname) && cs.id) {
+          matchedSkillIds.add(String(cs.id));
+        }
+      }
+      for (const srs of serviceSkillRows) {
+        const spName = String(srs.name || '').trim().toLowerCase();
+        const spLayman = String(srs.layman_title || '').trim().toLowerCase();
+        if (
+          srs.skill_id &&
+          ((spName && seenLower.has(spName)) || (spLayman && seenLower.has(spLayman)))
+        ) {
+          matchedSkillIds.add(String(srs.skill_id));
+        }
+      }
+
+      if (matchedSkillIds.size === 0) {
+        await executeStmt(conn, 'DELETE FROM provider_skills WHERE provider_id = ?;', [resolvedProvId]);
+      } else {
+        const skillIdList = Array.from(matchedSkillIds);
+        const ph = skillIdList.map(() => '?').join(', ');
+        await executeStmt(
+          conn,
+          `DELETE FROM provider_skills WHERE provider_id = ? AND skill_id NOT IN (${ph});`,
+          [resolvedProvId, ...skillIdList]
+        );
+        const isProvApproved = String(provRow?.verification_status || '').toLowerCase() === 'approved';
+        for (const sid of skillIdList) {
           await executeStmt(
             conn,
-            'INSERT INTO provider_badges (provider_id, badge_name) VALUES (?, ?);',
-            [providerId, clean]
+            `INSERT IGNORE INTO provider_skills
+               (provider_id, skill_id, proficiency_level, is_verified, verified_at)
+             VALUES (?, ?, 'experienced', ?, ?);`,
+            [resolvedProvId, sid, isProvApproved ? 1 : 0, isProvApproved ? new Date() : null]
           );
         }
       }
     }
   });
-  return { id: providerId, ...payload };
+  return { id: resolvedProvId, ...payload };
 }
 
 export async function addProviderDocument(

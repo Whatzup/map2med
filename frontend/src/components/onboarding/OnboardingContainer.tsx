@@ -28,11 +28,14 @@ export const OnboardingContainer: React.FC<OnboardingContainerProps> = ({ onComp
     setCurrentStep('auth');
   };
 
-  // Login Success (Returning User): Route according to active role
-  const handleLoginSuccess = () => {
-    setIsLoggedIn(true);
+  // Login Success (Returning User): Route according to verified role
+  const handleLoginSuccess = (verifiedRole?: UserRole) => {
     const storedRole = localStorage.getItem('carex_active_role');
-    const resolvedRole: UserRole = storedRole === 'provider' ? 'provider' : 'patient';
+    const resolvedRole: UserRole =
+      verifiedRole === 'provider' || (!verifiedRole && storedRole === 'provider')
+        ? 'provider'
+        : 'patient';
+    setIsLoggedIn(true);
     if (resolvedRole === 'provider') {
       setActiveTab('provider-visits');
     } else {

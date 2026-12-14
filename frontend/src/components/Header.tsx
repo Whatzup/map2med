@@ -30,7 +30,6 @@ export const Header: React.FC = () => {
     patientUser,
     unreadNotifCount,
     markAllNotificationsRead,
-    providers,
     activeProviderId,
     hasActiveBooking,
     activeBooking,
@@ -61,12 +60,11 @@ export const Header: React.FC = () => {
   }, [authDropdownOpen]);
 
   const activeProviderVisitsCount = (bookings || []).filter(b => {
-    if (!b || !b.status) return false;
+    if (!b || !b.status || !activeProviderId) return false;
     const s = b.status.toLowerCase();
     const isOngoing = s !== 'completed' && s !== 'cancelled';
     if (!isOngoing) return false;
-    const resolvedProvId = activeProviderId || providers[0]?.id;
-    return !resolvedProvId || b.providerId === resolvedProvId || (s === 'requested' && !b.providerId);
+    return b.providerId === activeProviderId || (s === 'requested' && !b.providerId);
   }).length;
 
   const patientTabs: { label: string; tab: NavigationTab; icon: React.ReactNode; badge?: number }[] = [

@@ -142,6 +142,20 @@ def ensure_admin_schema(force: bool = False) -> None:
                 "`last_login_at` DATETIME NULL DEFAULT NULL AFTER `suspended_at`",
             )
 
+            # 1b. Extend bookings table for dual check-in / check-out OTP and treatment end timestamp
+            _add_column_if_missing(
+                conn,
+                "bookings",
+                "complete_service_otp",
+                "`complete_service_otp` VARCHAR(20) NULL DEFAULT NULL AFTER `start_service_otp`",
+            )
+            _add_column_if_missing(
+                conn,
+                "bookings",
+                "service_ended_at",
+                "`service_ended_at` DATETIME NULL DEFAULT NULL AFTER `service_started_at`",
+            )
+
             # 2. Extend providers table
             had_verification_status = _column_exists(conn, "providers", "verification_status")
             _add_column_if_missing(

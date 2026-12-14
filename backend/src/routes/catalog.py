@@ -113,26 +113,32 @@ def list_providers(response: Response, availableOnly: str = Query(default="false
 def list_specialists(
     response: Response,
     serviceIds: str = Query(default=""),
+    serviceId: str = Query(default=""),
     patientLat: Optional[float] = Query(default=None),
     patientLng: Optional[float] = Query(default=None),
     patientId: Optional[str] = Query(default=None),
 ):
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
     dispatch_service.maybe_sweep_expired_dispatches_sync(3.0)
-    service_ids = [s.strip() for s in serviceIds.split(",") if s.strip()] if serviceIds else []
+    raw_services = serviceIds or serviceId
+    service_ids = [s.strip() for s in raw_services.split(",") if s.strip()] if raw_services else []
     try:
         with mysql_pool.connection() as conn:
             resolved_lat = patientLat
             resolved_lng = patientLng
             if (resolved_lat is None or resolved_lng is None) and patientId:
                 resolved_lat, resolved_lng = dispatch_service.resolve_patient_coordinates(conn, patient_id=patientId)
-            return dispatch_service.query_eligible_providers_in_db(
+            res = dispatch_service.query_eligible_providers_in_db(
                 conn,
                 service_ids,
                 resolved_lat,
                 resolved_lng,
                 mode="choose",
             )
+            if isinstance(res, dict) and "providers" in res:
+                return res
+            providers_list = res if isinstance(res, list) else []
+            return {"providers": providers_list, "count": len(providers_list)}
     except Exception as err:
         return _db_unavailable(err)
 

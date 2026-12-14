@@ -175,7 +175,8 @@ router.get('/api/v1/specialists', async (req, res) => {
         'choose'
       );
     });
-    return res.json(specialists);
+    const providersList = Array.isArray(specialists) ? specialists : [];
+    return res.json({ providers: providersList, count: providersList.length });
   } catch (err) {
     return sendDbUnavailable(res, err);
   }
